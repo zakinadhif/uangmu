@@ -11,7 +11,7 @@ const KEY_GMAIL_FILTER_XML = "worker_gmail_filter_xml";
 const KEY_LAST_VERIF_CODE = "worker_last_gmail_verif_code";
 const SECURE_KEY_WORKER_TOKEN = "uangmu_worker_bearer_token";
 
-export const DEFAULT_WORKER_BASE_URL = "http://10.0.2.2:8787";
+export const DEFAULT_WORKER_BASE_URL = "https://finci.web.id";
 
 export interface PairedInboxState {
   workerBaseUrl: string;

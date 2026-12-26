@@ -186,7 +186,7 @@ export function SettingsScreen({
             value={workerUrl}
             onChangeText={setWorkerUrl}
             autoCapitalize="none"
-            placeholder="http://10.0.2.2:8787"
+            placeholder="https://finci.web.id"
           />
 
           {pairedInbox.aliasEmail ? (

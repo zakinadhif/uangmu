@@ -72,7 +72,7 @@ export default function App() {
   const [realityCheckEnabled, setRealityCheckEnabled] = useState(false);
   const [notifAccessEnabled, setNotifAccessEnabled] = useState(false);
   const [pairedInbox, setPairedInbox] = useState<PairedInboxState>({
-    workerBaseUrl: "http://10.0.2.2:8787",
+    workerBaseUrl: "https://finci.web.id",
     inboxId: null,
     aliasEmail: null,
     lastSyncIso: null,

@@ -168,14 +168,17 @@ class UangmuNotificationListenerService : NotificationListenerService() {
 
 const MODULE_KT = `package app.uangmu.android
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -263,6 +266,12 @@ class UangmuNotificationModule(
   @ReactMethod
   fun postRealityCheckNotification(title: String, body: String, promise: Promise) {
     try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          ContextCompat.checkSelfPermission(reactContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+      ) {
+        promise.resolve(false)
+        return
+      }
       ensureChannel()
       val builder = NotificationCompat.Builder(reactContext, "uangmu_reality_check")
         .setSmallIcon(android.R.drawable.ic_dialog_info)

@@ -12,7 +12,7 @@
     "worker:dev": "pnpm --filter @uangmu/worker dev",
     "worker:db:migrate:local": "pnpm --filter @uangmu/worker db:migrate:local",
     "worker:db:migrate:remote": "pnpm --filter @uangmu/worker db:migrate:remote",
-    "worker:deploy": "pnpm --filter @uangmu/worker deploy",
+    "worker:deploy": "pnpm --filter @uangmu/worker run deploy",
     "mobile:metro": "pnpm --filter @uangmu/mobile metro",
     "mobile:dev": "pnpm --filter @uangmu/mobile android:dev",
     "mobile:prebuild": "pnpm --filter @uangmu/mobile android:prebuild",
