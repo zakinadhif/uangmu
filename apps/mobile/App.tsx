@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, AppState, StyleSheet, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { StatusBar } from "expo-status-bar";
@@ -65,7 +65,14 @@ export default function App() {
   const [cycle, setCycle] = useState<CycleConfig | null>(null);
   const [entries, setEntries] = useState<FeedEntry[]>([]);
   const [logs, setLogs] = useState<HandlerSignalLog[]>([]);
-  const [selectedEntry, setSelectedEntry] = useState<FeedEntry | null>(null);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const selectedEntry = useMemo(
+    () =>
+      selectedEntryId
+        ? entries.find((e) => e.id === selectedEntryId) ?? null
+        : null,
+    [entries, selectedEntryId]
+  );
   const [manualSheetOpen, setManualSheetOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [jagoEnabled, setJagoEnabled] = useState(true);
@@ -99,16 +106,12 @@ export default function App() {
     if (activeCycle) {
       const cycleEntries = await listCycleEntriesWithEvidences(activeCycle.id);
       setEntries(cycleEntries);
-      if (selectedEntry) {
-        const refreshed = cycleEntries.find((e) => e.id === selectedEntry.id) ?? null;
-        setSelectedEntry(refreshed);
-      }
     } else {
       setEntries([]);
     }
     const signalLogs = await listSignalLogs(150);
     setLogs(signalLogs);
-  }, [selectedEntry]);
+  }, []);
 
   const drainAndSync = useCallback(async () => {
     const pending = await drainPendingNotifications();
@@ -342,7 +345,7 @@ export default function App() {
           onRefresh={() => void handleRefresh()}
           onOpenSettings={() => setScreen("settings")}
           onOpenManualSpend={() => setManualSheetOpen(true)}
-          onSelectEntry={(entry) => setSelectedEntry(entry)}
+          onSelectEntry={(entry) => setSelectedEntryId(entry.id)}
           onStartNewCycle={() => void handleStartFreshCycle()}
         />
       )}
@@ -360,7 +363,7 @@ export default function App() {
           <EntryDetailSheet
             entry={selectedEntry}
             paydayDateKey={cycle.paydayDateKey}
-            onClose={() => setSelectedEntry(null)}
+            onClose={() => setSelectedEntryId(null)}
             onToggleDispute={async (entryId, nextStatus) => {
               await setEntryStatus(entryId, nextStatus);
               await reloadData();

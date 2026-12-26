@@ -56,15 +56,19 @@ export function EntryDetailSheet({
   const [noteText, setNoteText] = useState("");
   const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
 
+  const entryId = entry?.id ?? null;
+
   useEffect(() => {
     if (entry) {
       setMerchantText(entry.merchant);
       setAmountText(String(entry.amount));
       setNoteText(entry.note ?? "");
-      setEditing(false);
-      setExpandedEvidenceId(null);
     }
-  }, [entry]);
+    setEditing(false);
+    setExpandedEvidenceId(null);
+    // Reset only when switching to a different transaction ID, not on background refresh
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entryId]);
 
   if (!entry) return null;
 
@@ -166,7 +170,12 @@ export function EntryDetailSheet({
               <View style={styles.actionRow}>
                 <Pressable
                   style={styles.secondaryBtn}
-                  onPress={() => setEditing(true)}
+                  onPress={() => {
+                    setMerchantText(entry.merchant);
+                    setAmountText(String(entry.amount));
+                    setNoteText(entry.note ?? "");
+                    setEditing(true);
+                  }}
                 >
                   <Text style={styles.secondaryBtnText}>Edit nominal / nama</Text>
                 </Pressable>

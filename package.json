@@ -19,6 +19,7 @@
     "mobile:build:debug": "pnpm --filter @uangmu/mobile android:build:debug",
     "mobile:build:release": "pnpm --filter @uangmu/mobile android:build:release",
     "mobile:push:debug": "pnpm --filter @uangmu/mobile android:push:debug",
+    "mobile:push:release": "pnpm --filter @uangmu/mobile android:push:release",
     "mobile:devices": "pnpm --filter @uangmu/mobile android:devices",
     "mobile:pair": "pnpm --filter @uangmu/mobile android:pair",
     "mobile:emulator": "pnpm --filter @uangmu/mobile android:emulator",
