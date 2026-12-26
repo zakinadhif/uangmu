@@ -1,22 +1,36 @@
 import React, { useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { StyleSheet, TextInput, View } from "react-native";
 import * as Haptics from "expo-haptics";
+import {
+  AssistChip,
+  Button,
+  Column,
+  FlowRow,
+  ModalBottomSheet,
+  RNHostView,
+  Row,
+  Spacer,
+  Text,
+  TextButton,
+} from "@expo/ui/jetpack-compose";
+import {
+  fillMaxWidth,
+  height,
+  padding,
+  verticalScroll,
+} from "@expo/ui/jetpack-compose/modifiers";
 import { formatIdr } from "@uangmu/shared";
-import { UANGMU_COLORS, UANGMU_RADIUS, UANGMU_SPACING } from "../theme/uangmu";
+import { UANGMU_COLORS } from "../theme/uangmu";
+import { M3Host } from "./M3Host";
 
 interface ManualSpendSheetProps {
   visible: boolean;
   onClose: () => void;
-  onSave: (input: { amount: number; merchant: string; note?: string }) => Promise<void>;
+  onSave: (input: {
+    amount: number;
+    merchant: string;
+    note?: string;
+  }) => Promise<void>;
 }
 
 const QUICK_AMOUNTS = [15000, 25000, 50000, 100000];
@@ -31,6 +45,8 @@ export function ManualSpendSheet({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
 
+  if (!visible) return null;
+
   const amountValue = Number.parseInt(amountText.replace(/\D/g, ""), 10) || 0;
 
   const handleSave = async () => {
@@ -42,7 +58,9 @@ export function ManualSpendSheet({
         merchant: merchant.trim() || "Pengeluaran Tunai",
         note: note.trim() || undefined,
       });
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      await Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Success
+      ).catch(() => {});
       setAmountText("");
       setMerchant("");
       setNote("");
@@ -53,198 +71,162 @@ export function ManualSpendSheet({
   };
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={styles.backdrop}
+    <M3Host>
+      <ModalBottomSheet
+        onDismissRequest={onClose}
+        skipPartiallyExpanded
+        containerColor={UANGMU_COLORS.background}
+        contentColor={UANGMU_COLORS.ink}
       >
-        <Pressable style={styles.dismissArea} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <View style={styles.headerRow}>
-            <Text style={styles.title}>Catat Pengeluaran Manual</Text>
-            <Pressable onPress={onClose} hitSlop={10}>
-              <Text style={styles.closeText}>Tutup</Text>
-            </Pressable>
-          </View>
-
-          <Text style={styles.label}>Nominal (Rp)</Text>
-          <View style={styles.amountBox}>
-            <Text style={styles.rpPrefix}>Rp</Text>
-            <TextInput
-              value={amountValue > 0 ? amountValue.toLocaleString("id-ID") : ""}
-              onChangeText={(t) => setAmountText(t.replace(/\D/g, ""))}
-              keyboardType="number-pad"
-              placeholder="0"
-              placeholderTextColor={UANGMU_COLORS.inkSubtle}
-              style={styles.amountInput}
-              autoFocus
-            />
-          </View>
-
-          <View style={styles.chipRow}>
-            {QUICK_AMOUNTS.map((val) => (
-              <Pressable
-                key={val}
-                style={styles.chip}
-                onPress={() => setAmountText(String(amountValue + val))}
-              >
-                <Text style={styles.chipText}>+{formatIdr(val, { compact: true })}</Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>Merchant / Keterangan</Text>
-          <TextInput
-            value={merchant}
-            onChangeText={setMerchant}
-            placeholder="mis. Warteg, Parkir, Kopi"
-            placeholderTextColor={UANGMU_COLORS.inkSubtle}
-            style={styles.input}
-          />
-
-          <Text style={styles.label}>Catatan (opsional)</Text>
-          <TextInput
-            value={note}
-            onChangeText={setNote}
-            placeholder="Catatan singkat"
-            placeholderTextColor={UANGMU_COLORS.inkSubtle}
-            style={styles.input}
-          />
-
-          <Pressable
-            onPress={() => void handleSave()}
-            disabled={amountValue <= 0 || saving}
-            style={[
-              styles.saveBtn,
-              (amountValue <= 0 || saving) && styles.saveBtnDisabled,
-            ]}
+        <Column
+          modifiers={[
+            fillMaxWidth(),
+            verticalScroll(),
+            padding(24, 4, 24, 28),
+          ]}
+        >
+          <Row
+            modifiers={[fillMaxWidth()]}
+            horizontalArrangement="spaceBetween"
+            verticalAlignment="center"
           >
-            <Text style={styles.saveBtnText}>
-              {saving ? "Menyimpan..." : `Catat ${amountValue > 0 ? formatIdr(amountValue) : ""}`}
+            <Text
+              color={UANGMU_COLORS.ink}
+              style={{ typography: "titleLarge", fontWeight: "700" }}
+            >
+              Catat Pengeluaran Manual
             </Text>
-          </Pressable>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+            <TextButton onClick={onClose}>
+              <Text color={UANGMU_COLORS.inkMuted}>Tutup</Text>
+            </TextButton>
+          </Row>
+
+          <Spacer modifiers={[height(12)]} />
+
+          <Text
+            color={UANGMU_COLORS.inkMuted}
+            style={{ typography: "labelMedium", fontWeight: "600" }}
+          >
+            Nominal (Rp)
+          </Text>
+          <Spacer modifiers={[height(4)]} />
+          <RNHostView matchContents={{ vertical: true }}>
+            <View style={styles.amountBox}>
+              <TextInput
+                value={
+                  amountValue > 0 ? amountValue.toLocaleString("id-ID") : ""
+                }
+                onChangeText={(t) => setAmountText(t.replace(/\D/g, ""))}
+                keyboardType="number-pad"
+                placeholder="Rp 0"
+                placeholderTextColor={UANGMU_COLORS.inkSubtle}
+                style={styles.amountInput}
+                autoFocus
+              />
+            </View>
+          </RNHostView>
+
+          <Spacer modifiers={[height(12)]} />
+
+          <FlowRow horizontalArrangement={{ spacedBy: 8 }}>
+            {QUICK_AMOUNTS.map((val) => (
+              <AssistChip
+                key={val}
+                onClick={() => setAmountText(String(amountValue + val))}
+              >
+                <AssistChip.Label>
+                  <Text color={UANGMU_COLORS.ink}>
+                    +{formatIdr(val, { compact: true })}
+                  </Text>
+                </AssistChip.Label>
+              </AssistChip>
+            ))}
+          </FlowRow>
+
+          <Spacer modifiers={[height(16)]} />
+
+          <Text
+            color={UANGMU_COLORS.inkMuted}
+            style={{ typography: "labelMedium", fontWeight: "600" }}
+          >
+            Merchant / Keterangan
+          </Text>
+          <Spacer modifiers={[height(6)]} />
+          <RNHostView matchContents={{ vertical: true }}>
+            <TextInput
+              value={merchant}
+              onChangeText={setMerchant}
+              placeholder="mis. Warteg, Parkir, Kopi"
+              placeholderTextColor={UANGMU_COLORS.inkSubtle}
+              style={styles.input}
+            />
+          </RNHostView>
+
+          <Spacer modifiers={[height(12)]} />
+
+          <Text
+            color={UANGMU_COLORS.inkMuted}
+            style={{ typography: "labelMedium", fontWeight: "600" }}
+          >
+            Catatan (opsional)
+          </Text>
+          <Spacer modifiers={[height(6)]} />
+          <RNHostView matchContents={{ vertical: true }}>
+            <TextInput
+              value={note}
+              onChangeText={setNote}
+              placeholder="Catatan singkat"
+              placeholderTextColor={UANGMU_COLORS.inkSubtle}
+              style={styles.input}
+            />
+          </RNHostView>
+
+          <Spacer modifiers={[height(20)]} />
+
+          <Button
+            enabled={amountValue > 0 && !saving}
+            onClick={() => void handleSave()}
+            modifiers={[fillMaxWidth(), height(52)]}
+            colors={{
+              containerColor: UANGMU_COLORS.ink,
+              contentColor: "#FFFFFF",
+            }}
+          >
+            <Text
+              color="#FFFFFF"
+              style={{ typography: "titleSmall", fontWeight: "700" }}
+            >
+              {saving
+                ? "Menyimpan..."
+                : `Catat ${amountValue > 0 ? formatIdr(amountValue) : ""}`}
+            </Text>
+          </Button>
+        </Column>
+      </ModalBottomSheet>
+    </M3Host>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.35)",
-  },
-  dismissArea: {
-    flex: 1,
-  },
-  sheet: {
-    backgroundColor: UANGMU_COLORS.background,
-    borderTopLeftRadius: UANGMU_RADIUS.xl,
-    borderTopRightRadius: UANGMU_RADIUS.xl,
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingTop: UANGMU_SPACING.sm,
-    paddingBottom: UANGMU_SPACING.xxl,
-  },
-  handle: {
-    alignSelf: "center",
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: UANGMU_COLORS.border,
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-    letterSpacing: -0.3,
-  },
-  closeText: {
-    fontSize: 14,
-    color: UANGMU_COLORS.inkMuted,
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-    marginBottom: 6,
-    marginTop: UANGMU_SPACING.md,
-  },
   amountBox: {
-    flexDirection: "row",
-    alignItems: "center",
     borderBottomWidth: 2,
     borderBottomColor: UANGMU_COLORS.ink,
     paddingVertical: 6,
   },
-  rpPrefix: {
-    fontSize: 22,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-    marginRight: 8,
-  },
   amountInput: {
-    flex: 1,
     fontSize: 32,
     fontWeight: "700",
     color: UANGMU_COLORS.ink,
     padding: 0,
   },
-  chipRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: UANGMU_SPACING.md,
-    flexWrap: "wrap",
-  },
-  chip: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.pill,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: UANGMU_COLORS.surface,
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
   input: {
     borderWidth: 1,
     borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.md,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
     color: UANGMU_COLORS.ink,
     backgroundColor: UANGMU_COLORS.background,
-  },
-  saveBtn: {
-    marginTop: UANGMU_SPACING.xl,
-    backgroundColor: UANGMU_COLORS.ink,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 15,
-    alignItems: "center",
-  },
-  saveBtnDisabled: {
-    opacity: 0.35,
-  },
-  saveBtnText: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "700",
   },
 });

@@ -16,7 +16,10 @@ import {
 import { EntryDetailSheet } from "./src/components/EntryDetailSheet";
 import { ManualSpendSheet } from "./src/components/ManualSpendSheet";
 import {
+  clearAllSignalLogs,
   createActiveCycle,
+  deleteSignalLog,
+  deleteSpendingEntry,
   getActiveCycle,
   getSetting,
   initDb,
@@ -336,6 +339,14 @@ export default function App() {
           logs={logs}
           onBack={() => setScreen("settings")}
           onSimulate={handleSimulate}
+          onDeleteLog={async (logId, deleteLinkedEntry) => {
+            await deleteSignalLog(logId, deleteLinkedEntry);
+            await reloadData();
+          }}
+          onClearAllLogs={async () => {
+            await clearAllSignalLogs();
+            await reloadData();
+          }}
         />
       ) : (
         <HomeScreen
@@ -378,6 +389,11 @@ export default function App() {
                 newEntryId: Crypto.randomUUID(),
                 occurredDateKey: getWibDateKey(ev.occurredAt),
               });
+              await reloadData();
+            }}
+            onDeleteEntry={async (entryId) => {
+              await deleteSpendingEntry(entryId);
+              setSelectedEntryId(null);
               await reloadData();
             }}
           />

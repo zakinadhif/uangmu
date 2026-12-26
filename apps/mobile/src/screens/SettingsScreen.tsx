@@ -1,18 +1,38 @@
 import React, { useState } from "react";
+import { Alert, StyleSheet, TextInput } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  Alert,
-  Pressable,
-  ScrollView,
-  StyleSheet,
+  Box,
+  Button,
+  Column,
+  HorizontalDivider,
+  OutlinedButton,
+  OutlinedCard,
+  RNHostView,
+  Row,
+  Spacer,
   Switch,
   Text,
-  TextInput,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+  TextButton,
+} from "@expo/ui/jetpack-compose";
+import {
+  background,
+  clickable,
+  clip,
+  fillMaxSize,
+  fillMaxWidth,
+  height,
+  padding,
+  paddingAll,
+  Shapes,
+  verticalScroll,
+  weight,
+  width,
+} from "@expo/ui/jetpack-compose/modifiers";
 import type { CycleConfig } from "@uangmu/shared";
+import { M3Host } from "../components/M3Host";
 import type { PairedInboxState } from "../lib/worker-client";
-import { UANGMU_COLORS, UANGMU_RADIUS, UANGMU_SPACING } from "../theme/uangmu";
+import { UANGMU_COLORS } from "../theme/uangmu";
 
 interface SettingsScreenProps {
   cycle: CycleConfig;
@@ -64,7 +84,10 @@ export function SettingsScreen({
     const savingsTarget =
       Number.parseInt(savingsTargetText.replace(/\D/g, ""), 10) || 0;
     if (totalFunds <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(paydayDateKey.trim())) {
-      Alert.alert("Data belum valid", "Periksa nominal dana dan format tanggal YYYY-MM-DD.");
+      Alert.alert(
+        "Data belum valid",
+        "Periksa nominal dana dan format tanggal YYYY-MM-DD."
+      );
       return;
     }
     await onSaveCycle({
@@ -91,178 +114,425 @@ export function SettingsScreen({
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.topBar}>
-        <Pressable onPress={onBack} hitSlop={10}>
-          <Text style={styles.backText}>← Kembali</Text>
-        </Pressable>
-        <Text style={styles.title}>Pengaturan</Text>
-        <View style={{ width: 64 }} />
-      </View>
-
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.sectionTitle}>Siklus & Target Tabungan</Text>
-        <View style={styles.card}>
-          <Text style={styles.label}>Total Dana Siklus (Rp)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="number-pad"
-            value={totalFundsText}
-            onChangeText={(t) => setTotalFundsText(t.replace(/\D/g, ""))}
-          />
-          <Text style={styles.label}>Target Tabungan (Rp)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="number-pad"
-            value={savingsTargetText}
-            onChangeText={(t) => setSavingsTargetText(t.replace(/\D/g, ""))}
-          />
-          <Text style={styles.label}>Tanggal Gajian (YYYY-MM-DD WIB)</Text>
-          <TextInput
-            style={styles.input}
-            value={paydayDateKey}
-            onChangeText={setPaydayDateKey}
-            placeholder="2026-11-25"
-          />
-          <Pressable
-            style={styles.primaryBtn}
-            onPress={() => void handleSaveCycle()}
+    <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
+      <M3Host style={styles.host}>
+        <Column modifiers={[fillMaxSize()]}>
+          <Row
+            modifiers={[fillMaxWidth(), padding(8, 8, 16, 8)]}
+            horizontalArrangement="spaceBetween"
+            verticalAlignment="center"
           >
-            <Text style={styles.primaryBtnText}>Simpan siklus</Text>
-          </Pressable>
-          <Pressable
-            style={styles.outlineBtn}
-            onPress={() => void onStartFreshCycle()}
-          >
-            <Text style={styles.outlineBtnText}>Mulai siklus baru hari ini</Text>
-          </Pressable>
-        </View>
-
-        <Text style={styles.sectionTitle}>Handler Terpasang</Text>
-        <View style={styles.card}>
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.itemTitle}>Bank Jago</Text>
-              <Text style={styles.itemDesc}>
-                Notifikasi Android & email struk (EN & ID)
+            <TextButton onClick={onBack}>
+              <Text color={UANGMU_COLORS.ink} style={{ fontWeight: "600" }}>
+                ← Kembali
               </Text>
-            </View>
-            <Switch
-              value={jagoEnabled}
-              onValueChange={(v) => void onToggleJago(v)}
-              trackColor={{ false: UANGMU_COLORS.border, true: UANGMU_COLORS.ink }}
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.rowBetween}>
-            <Text style={styles.itemDesc}>Akses Notifikasi Android</Text>
+            </TextButton>
             <Text
-              style={[
-                styles.statusBadge,
-                {
-                  color: notificationAccessEnabled
-                    ? UANGMU_COLORS.healthy
-                    : UANGMU_COLORS.smoothing,
-                },
-              ]}
+              color={UANGMU_COLORS.ink}
+              style={{ typography: "titleMedium", fontWeight: "700" }}
             >
-              {notificationAccessEnabled ? "Aktif" : "Nonaktif"}
+              Pengaturan
             </Text>
-          </View>
-          <Pressable
-            style={styles.outlineBtn}
-            onPress={() => void onOpenNotificationSettings()}
+            <Spacer modifiers={[width(64)]} />
+          </Row>
+
+          <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+
+          <Column
+            modifiers={[
+              fillMaxWidth(),
+              weight(1),
+              verticalScroll(),
+              padding(20, 16, 20, 32),
+            ]}
           >
-            <Text style={styles.outlineBtnText}>Buka akses notifikasi sistem</Text>
-          </Pressable>
-
-          <View style={styles.divider} />
-
-          <Text style={styles.label}>URL Cloudflare Worker</Text>
-          <TextInput
-            style={styles.input}
-            value={workerUrl}
-            onChangeText={setWorkerUrl}
-            autoCapitalize="none"
-            placeholder="https://finci.web.id"
-          />
-
-          {pairedInbox.aliasEmail ? (
-            <View style={styles.aliasBox}>
-              <Text style={styles.aliasLabel}>Alamat penerusan email</Text>
-              <Text style={styles.aliasValue} selectable>
-                {pairedInbox.aliasEmail}
-              </Text>
-              {pairedInbox.gmailFilterQuery && (
-                <Text style={styles.filterQuery} selectable>
-                  Filter Gmail: {pairedInbox.gmailFilterQuery}
-                </Text>
-              )}
-              {pairedInbox.lastVerificationCode && (
-                <Text style={styles.verifCode}>
-                  Kode verifikasi Gmail: {pairedInbox.lastVerificationCode}
-                </Text>
-              )}
-            </View>
-          ) : null}
-
-          <View style={styles.btnRow}>
-            <Pressable
-              style={[styles.outlineBtn, { flex: 1 }]}
-              onPress={() =>
-                void onPairWorker(workerUrl).catch((err) =>
-                  Alert.alert(
-                    "Gagal pairing",
-                    err instanceof Error ? err.message : "Terjadi kesalahan"
-                  )
-                )
-              }
+            <Text
+              color={UANGMU_COLORS.inkSubtle}
+              style={{
+                typography: "labelSmall",
+                fontWeight: "700",
+                letterSpacing: 0.7,
+              }}
             >
-              <Text style={styles.outlineBtnText}>
-                {pairedInbox.aliasEmail ? "Pair ulang" : "Pasangkan inbox"}
-              </Text>
-            </Pressable>
-            <Pressable
-              style={[styles.primaryBtn, { flex: 1, marginTop: 10 }]}
-              disabled={!pairedInbox.hasToken || syncing}
-              onPress={() => void handleSync()}
-            >
-              <Text style={styles.primaryBtnText}>
-                {syncing ? "Sinkron..." : "Sinkron email"}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <Text style={styles.sectionTitle}>Perilaku</Text>
-        <View style={styles.card}>
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.itemTitle}>Notifikasi realita (opsional)</Text>
-              <Text style={styles.itemDesc}>
-                Kirim pengingat dampak harian sesaat setelah pengeluaran tercatat.
-              </Text>
-            </View>
-            <Switch
-              value={realityCheckEnabled}
-              onValueChange={(v) => void onToggleRealityCheck(v)}
-              trackColor={{ false: UANGMU_COLORS.border, true: UANGMU_COLORS.ink }}
-            />
-          </View>
-        </View>
-
-        <Pressable style={styles.logLinkCard} onPress={onOpenSignalLogs}>
-          <View>
-            <Text style={styles.itemTitle}>Log Sinyal & Transfer</Text>
-            <Text style={styles.itemDesc}>
-              Lihat pindah kantong, uang masuk, log diabaikan, dan simulator uji.
+              SIKLUS & TARGET TABUNGAN
             </Text>
-          </View>
-          <Text style={styles.chevron}>→</Text>
-        </Pressable>
-      </ScrollView>
+            <Spacer modifiers={[height(8)]} />
+
+            <OutlinedCard
+              modifiers={[fillMaxWidth()]}
+              colors={{
+                containerColor: UANGMU_COLORS.background,
+                contentColor: UANGMU_COLORS.ink,
+              }}
+              border={{ width: 1, color: UANGMU_COLORS.border }}
+            >
+              <Column modifiers={[fillMaxWidth(), paddingAll(16)]}>
+                <Text
+                  color={UANGMU_COLORS.inkMuted}
+                  style={{ typography: "labelMedium", fontWeight: "600" }}
+                >
+                  Total Dana Siklus (Rp)
+                </Text>
+                <Spacer modifiers={[height(4)]} />
+                <RNHostView matchContents={{ vertical: true }}>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="number-pad"
+                    value={totalFundsText}
+                    onChangeText={(t) => setTotalFundsText(t.replace(/\D/g, ""))}
+                  />
+                </RNHostView>
+
+                <Spacer modifiers={[height(10)]} />
+                <Text
+                  color={UANGMU_COLORS.inkMuted}
+                  style={{ typography: "labelMedium", fontWeight: "600" }}
+                >
+                  Target Tabungan (Rp)
+                </Text>
+                <Spacer modifiers={[height(4)]} />
+                <RNHostView matchContents={{ vertical: true }}>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="number-pad"
+                    value={savingsTargetText}
+                    onChangeText={(t) =>
+                      setSavingsTargetText(t.replace(/\D/g, ""))
+                    }
+                  />
+                </RNHostView>
+
+                <Spacer modifiers={[height(10)]} />
+                <Text
+                  color={UANGMU_COLORS.inkMuted}
+                  style={{ typography: "labelMedium", fontWeight: "600" }}
+                >
+                  Tanggal Gajian (YYYY-MM-DD WIB)
+                </Text>
+                <Spacer modifiers={[height(4)]} />
+                <RNHostView matchContents={{ vertical: true }}>
+                  <TextInput
+                    style={styles.input}
+                    value={paydayDateKey}
+                    onChangeText={setPaydayDateKey}
+                    placeholder="2026-11-25"
+                    placeholderTextColor={UANGMU_COLORS.inkSubtle}
+                  />
+                </RNHostView>
+
+                <Spacer modifiers={[height(14)]} />
+                <Button
+                  onClick={() => void handleSaveCycle()}
+                  modifiers={[fillMaxWidth()]}
+                  colors={{
+                    containerColor: UANGMU_COLORS.ink,
+                    contentColor: "#FFFFFF",
+                  }}
+                >
+                  <Text color="#FFFFFF" style={{ fontWeight: "700" }}>
+                    Simpan siklus
+                  </Text>
+                </Button>
+                <Spacer modifiers={[height(8)]} />
+                <OutlinedButton
+                  onClick={() => void onStartFreshCycle()}
+                  modifiers={[fillMaxWidth()]}
+                >
+                  <Text color={UANGMU_COLORS.ink}>
+                    Mulai siklus baru hari ini
+                  </Text>
+                </OutlinedButton>
+              </Column>
+            </OutlinedCard>
+
+            <Spacer modifiers={[height(20)]} />
+            <Text
+              color={UANGMU_COLORS.inkSubtle}
+              style={{
+                typography: "labelSmall",
+                fontWeight: "700",
+                letterSpacing: 0.7,
+              }}
+            >
+              HANDLER TERPASANG
+            </Text>
+            <Spacer modifiers={[height(8)]} />
+
+            <OutlinedCard
+              modifiers={[fillMaxWidth()]}
+              colors={{
+                containerColor: UANGMU_COLORS.background,
+                contentColor: UANGMU_COLORS.ink,
+              }}
+              border={{ width: 1, color: UANGMU_COLORS.border }}
+            >
+              <Column modifiers={[fillMaxWidth(), paddingAll(16)]}>
+                <Row
+                  modifiers={[fillMaxWidth()]}
+                  horizontalArrangement="spaceBetween"
+                  verticalAlignment="center"
+                >
+                  <Column modifiers={[weight(1)]}>
+                    <Text
+                      color={UANGMU_COLORS.ink}
+                      style={{ typography: "titleSmall", fontWeight: "700" }}
+                    >
+                      Bank Jago
+                    </Text>
+                    <Text
+                      color={UANGMU_COLORS.inkMuted}
+                      style={{ typography: "bodySmall" }}
+                    >
+                      Notifikasi Android & email struk (EN & ID)
+                    </Text>
+                  </Column>
+                  <Spacer modifiers={[width(12)]} />
+                  <Switch
+                    value={jagoEnabled}
+                    onCheckedChange={(v) => void onToggleJago(v)}
+                  />
+                </Row>
+
+                <Spacer modifiers={[height(14)]} />
+                <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+                <Spacer modifiers={[height(14)]} />
+
+                <Row
+                  modifiers={[fillMaxWidth()]}
+                  horizontalArrangement="spaceBetween"
+                  verticalAlignment="center"
+                >
+                  <Text
+                    color={UANGMU_COLORS.inkMuted}
+                    style={{ typography: "bodySmall" }}
+                  >
+                    Akses Notifikasi Android
+                  </Text>
+                  <Text
+                    color={
+                      notificationAccessEnabled
+                        ? UANGMU_COLORS.healthy
+                        : UANGMU_COLORS.smoothing
+                    }
+                    style={{ typography: "labelMedium", fontWeight: "700" }}
+                  >
+                    {notificationAccessEnabled ? "Aktif" : "Nonaktif"}
+                  </Text>
+                </Row>
+                <Spacer modifiers={[height(10)]} />
+                <OutlinedButton
+                  onClick={() => void onOpenNotificationSettings()}
+                  modifiers={[fillMaxWidth()]}
+                >
+                  <Text color={UANGMU_COLORS.ink}>
+                    Buka akses notifikasi sistem
+                  </Text>
+                </OutlinedButton>
+
+                <Spacer modifiers={[height(14)]} />
+                <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+                <Spacer modifiers={[height(14)]} />
+
+                <Text
+                  color={UANGMU_COLORS.inkMuted}
+                  style={{ typography: "labelMedium", fontWeight: "600" }}
+                >
+                  URL Cloudflare Worker
+                </Text>
+                <Spacer modifiers={[height(4)]} />
+                <RNHostView matchContents={{ vertical: true }}>
+                  <TextInput
+                    style={styles.input}
+                    value={workerUrl}
+                    onChangeText={setWorkerUrl}
+                    autoCapitalize="none"
+                    placeholder="https://finci.web.id"
+                    placeholderTextColor={UANGMU_COLORS.inkSubtle}
+                  />
+                </RNHostView>
+
+                {pairedInbox.aliasEmail && (
+                  <>
+                    <Spacer modifiers={[height(12)]} />
+                    <Box
+                      modifiers={[
+                        fillMaxWidth(),
+                        clip(Shapes.RoundedCorner(8)),
+                        background(UANGMU_COLORS.surface),
+                        paddingAll(12),
+                      ]}
+                    >
+                      <Column modifiers={[fillMaxWidth()]}>
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall", fontWeight: "600" }}
+                        >
+                          Alamat penerusan email
+                        </Text>
+                        <Text
+                          color={UANGMU_COLORS.ink}
+                          style={{ typography: "bodySmall", fontWeight: "700" }}
+                        >
+                          {pairedInbox.aliasEmail}
+                        </Text>
+                        {pairedInbox.gmailFilterQuery && (
+                          <>
+                            <Spacer modifiers={[height(4)]} />
+                            <Text
+                              color={UANGMU_COLORS.inkMuted}
+                              style={{ fontFamily: "monospace", fontSize: 11 }}
+                            >
+                              {`Filter Gmail: ${pairedInbox.gmailFilterQuery}`}
+                            </Text>
+                          </>
+                        )}
+                        {pairedInbox.lastVerificationCode && (
+                          <>
+                            <Spacer modifiers={[height(4)]} />
+                            <Text
+                              color={UANGMU_COLORS.payday}
+                              style={{
+                                typography: "labelMedium",
+                                fontWeight: "700",
+                              }}
+                            >
+                              {`Kode verifikasi Gmail: ${pairedInbox.lastVerificationCode}`}
+                            </Text>
+                          </>
+                        )}
+                      </Column>
+                    </Box>
+                  </>
+                )}
+
+                <Spacer modifiers={[height(12)]} />
+                <Row modifiers={[fillMaxWidth()]}>
+                  <OutlinedButton
+                    onClick={() =>
+                      void onPairWorker(workerUrl).catch((err) =>
+                        Alert.alert(
+                          "Gagal pairing",
+                          err instanceof Error
+                            ? err.message
+                            : "Terjadi kesalahan"
+                        )
+                      )
+                    }
+                    modifiers={[weight(1)]}
+                  >
+                    <Text color={UANGMU_COLORS.ink}>
+                      {pairedInbox.aliasEmail ? "Pair ulang" : "Pasangkan"}
+                    </Text>
+                  </OutlinedButton>
+                  <Spacer modifiers={[width(8)]} />
+                  <Button
+                    enabled={pairedInbox.hasToken && !syncing}
+                    onClick={() => void handleSync()}
+                    modifiers={[weight(1)]}
+                    colors={{
+                      containerColor: UANGMU_COLORS.ink,
+                      contentColor: "#FFFFFF",
+                    }}
+                  >
+                    <Text color="#FFFFFF" style={{ fontWeight: "700" }}>
+                      {syncing ? "Sinkron..." : "Sinkron email"}
+                    </Text>
+                  </Button>
+                </Row>
+              </Column>
+            </OutlinedCard>
+
+            <Spacer modifiers={[height(20)]} />
+            <Text
+              color={UANGMU_COLORS.inkSubtle}
+              style={{
+                typography: "labelSmall",
+                fontWeight: "700",
+                letterSpacing: 0.7,
+              }}
+            >
+              PERILAKU
+            </Text>
+            <Spacer modifiers={[height(8)]} />
+
+            <OutlinedCard
+              modifiers={[fillMaxWidth()]}
+              colors={{
+                containerColor: UANGMU_COLORS.background,
+                contentColor: UANGMU_COLORS.ink,
+              }}
+              border={{ width: 1, color: UANGMU_COLORS.border }}
+            >
+              <Row
+                modifiers={[fillMaxWidth(), paddingAll(16)]}
+                horizontalArrangement="spaceBetween"
+                verticalAlignment="center"
+              >
+                <Column modifiers={[weight(1)]}>
+                  <Text
+                    color={UANGMU_COLORS.ink}
+                    style={{ typography: "titleSmall", fontWeight: "700" }}
+                  >
+                    Notifikasi realita (opsional)
+                  </Text>
+                  <Text
+                    color={UANGMU_COLORS.inkMuted}
+                    style={{ typography: "bodySmall" }}
+                  >
+                    Kirim pengingat dampak harian sesaat setelah pengeluaran tercatat.
+                  </Text>
+                </Column>
+                <Spacer modifiers={[width(12)]} />
+                <Switch
+                  value={realityCheckEnabled}
+                  onCheckedChange={(v) => void onToggleRealityCheck(v)}
+                />
+              </Row>
+            </OutlinedCard>
+
+            <Spacer modifiers={[height(16)]} />
+            <OutlinedCard
+              modifiers={[
+                fillMaxWidth(),
+                clickable(onOpenSignalLogs),
+              ]}
+              colors={{
+                containerColor: UANGMU_COLORS.background,
+                contentColor: UANGMU_COLORS.ink,
+              }}
+              border={{ width: 1, color: UANGMU_COLORS.borderStrong }}
+            >
+              <Row
+                modifiers={[fillMaxWidth(), paddingAll(16)]}
+                horizontalArrangement="spaceBetween"
+                verticalAlignment="center"
+              >
+                <Column modifiers={[weight(1)]}>
+                  <Text
+                    color={UANGMU_COLORS.ink}
+                    style={{ typography: "titleSmall", fontWeight: "700" }}
+                  >
+                    Log Sinyal & Transfer
+                  </Text>
+                  <Text
+                    color={UANGMU_COLORS.inkMuted}
+                    style={{ typography: "bodySmall" }}
+                  >
+                    Lihat pindah kantong, uang masuk, hapus log uji, dan simulator.
+                  </Text>
+                </Column>
+                <Spacer modifiers={[width(12)]} />
+                <Text
+                  color={UANGMU_COLORS.ink}
+                  style={{ fontSize: 18, fontWeight: "700" }}
+                >
+                  →
+                </Text>
+              </Row>
+            </OutlinedCard>
+          </Column>
+        </Column>
+      </M3Host>
     </SafeAreaView>
   );
 }
@@ -272,163 +542,17 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: UANGMU_COLORS.background,
   },
-  topBar: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingVertical: UANGMU_SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: UANGMU_COLORS.border,
-  },
-  backText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  content: {
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingVertical: UANGMU_SPACING.lg,
-    paddingBottom: UANGMU_SPACING.xxl,
-  },
-  sectionTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: UANGMU_COLORS.inkSubtle,
-    textTransform: "uppercase",
-    letterSpacing: 0.7,
-    marginTop: UANGMU_SPACING.md,
-    marginBottom: UANGMU_SPACING.sm,
-  },
-  card: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.lg,
-    padding: UANGMU_SPACING.lg,
-    marginBottom: UANGMU_SPACING.md,
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 8,
-    marginBottom: 4,
+  host: {
+    flex: 1,
   },
   input: {
     borderWidth: 1,
     borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.sm,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
     color: UANGMU_COLORS.ink,
-  },
-  switchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  rowBetween: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  itemTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  itemDesc: {
-    fontSize: 12,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 2,
-    lineHeight: 17,
-  },
-  statusBadge: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  divider: {
-    height: 1,
-    backgroundColor: UANGMU_COLORS.border,
-    marginVertical: UANGMU_SPACING.md,
-  },
-  aliasBox: {
-    marginTop: UANGMU_SPACING.md,
-    padding: UANGMU_SPACING.md,
-    backgroundColor: UANGMU_COLORS.surface,
-    borderRadius: UANGMU_RADIUS.sm,
-  },
-  aliasLabel: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkSubtle,
-    fontWeight: "600",
-  },
-  aliasValue: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-    marginTop: 2,
-  },
-  filterQuery: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 6,
-    fontFamily: "monospace",
-  },
-  verifCode: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: UANGMU_COLORS.payday,
-    marginTop: 6,
-  },
-  btnRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  primaryBtn: {
-    marginTop: UANGMU_SPACING.md,
-    backgroundColor: UANGMU_COLORS.ink,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 12,
-    alignItems: "center",
-  },
-  primaryBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  outlineBtn: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.borderStrong,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 11,
-    alignItems: "center",
-  },
-  outlineBtnText: {
-    color: UANGMU_COLORS.ink,
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  logLinkCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.borderStrong,
-    borderRadius: UANGMU_RADIUS.lg,
-    padding: UANGMU_SPACING.lg,
-    marginTop: UANGMU_SPACING.sm,
-  },
-  chevron: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
+    backgroundColor: UANGMU_COLORS.background,
   },
 });

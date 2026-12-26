@@ -1,13 +1,37 @@
 import React from "react";
-import {
-  Pressable,
-  RefreshControl,
-  SectionList,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { StyleSheet } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  Box,
+  Button,
+  Column,
+  FloatingActionButton,
+  HorizontalDivider,
+  LinearProgressIndicator,
+  OutlinedButton,
+  OutlinedCard,
+  PullToRefreshBox,
+  Row,
+  Spacer,
+  Text,
+  VerticalDivider,
+} from "@expo/ui/jetpack-compose";
+import {
+  align,
+  background,
+  clickable,
+  clip,
+  fillMaxSize,
+  fillMaxWidth,
+  height,
+  padding,
+  paddingAll,
+  Shapes,
+  size,
+  verticalScroll,
+  weight,
+  width,
+} from "@expo/ui/jetpack-compose/modifiers";
 import {
   computeEntryDailyImpact,
   formatIdr,
@@ -17,12 +41,8 @@ import {
   type RunwaySnapshot,
   type SpendingEntry,
 } from "@uangmu/shared";
-import {
-  UANGMU_COLORS,
-  UANGMU_RADIUS,
-  UANGMU_SPACING,
-  getHealthAccent,
-} from "../theme/uangmu";
+import { M3Host } from "../components/M3Host";
+import { UANGMU_COLORS, getHealthAccent } from "../theme/uangmu";
 
 type FeedEntry = SpendingEntry & { evidences: EntryEvidence[] };
 
@@ -60,6 +80,7 @@ export function HomeScreen({
   const sections = Array.from(groupedMap.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([dateKey, data]) => ({
+      dateKey,
       title: formatWibDateLabel(dateKey, snapshot.todayDateKey),
       data,
     }));
@@ -71,250 +92,439 @@ export function HomeScreen({
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
-      <View style={styles.topBar}>
-        <Text style={styles.brand}>uangmu</Text>
-        <Pressable
-          onPress={onOpenSettings}
-          hitSlop={10}
-          style={styles.settingsBtn}
-        >
-          <Text style={styles.settingsBtnText}>Pengaturan</Text>
-        </Pressable>
-      </View>
-
-      <SectionList
-        sections={sections}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        stickySectionHeadersEnabled={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-        }
-        ListHeaderComponent={
-          <View>
-            {snapshot.isPaydayReached && (
-              <View style={styles.paydayCard}>
-                <Text style={styles.paydayTitle}>Siklus baru dimulai</Text>
-                <Text style={styles.paydayBody}>
-                  Kamu berhasil menyisakan {formatIdr(snapshot.actualSaved)} dari target{" "}
-                  {formatIdr(snapshot.savingsTarget)}.
-                  {snapshot.savingsShortfall > 0
-                    ? ` Selisih ${formatIdr(snapshot.savingsShortfall)} dari target.`
-                    : " Target tabungan tercapai."}
-                </Text>
-                <Pressable style={styles.paydayBtn} onPress={onStartNewCycle}>
-                  <Text style={styles.paydayBtnText}>Mulai siklus berikutnya</Text>
-                </Pressable>
-              </View>
-            )}
-
-            <View style={styles.gaugeCard}>
-              <View style={styles.stateRow}>
-                <View style={[styles.dot, { backgroundColor: accent.color }]} />
-                <Text style={[styles.stateLabel, { color: accent.color }]}>
-                  {accent.label}
-                </Text>
-                <Text style={styles.daysBadge}>
-                  {snapshot.isPaydayReached
-                    ? "Hari gajian"
-                    : `${snapshot.daysRemainingInclToday} hari ke gajian`}
-                </Text>
-              </View>
-
-              <Text style={styles.gaugeCaption}>
-                {snapshot.safeToSpendToday >= 0
-                  ? "Aman dibelanjakan hari ini"
-                  : "Lewat batas hari ini"}
-              </Text>
+      <M3Host style={styles.host}>
+        <Box modifiers={[fillMaxSize()]}>
+          <Column modifiers={[fillMaxSize()]}>
+            <Row
+              modifiers={[fillMaxWidth(), padding(20, 12, 20, 12)]}
+              horizontalArrangement="spaceBetween"
+              verticalAlignment="center"
+            >
               <Text
-                style={[
-                  styles.heroAmount,
-                  snapshot.safeToSpendToday < 0 && { color: accent.color },
+                color={UANGMU_COLORS.ink}
+                style={{
+                  fontSize: 20,
+                  fontWeight: "800",
+                  letterSpacing: -0.6,
+                }}
+              >
+                uangmu
+              </Text>
+              <OutlinedButton onClick={onOpenSettings}>
+                <Text
+                  color={UANGMU_COLORS.ink}
+                  style={{ typography: "labelLarge", fontWeight: "600" }}
+                >
+                  Pengaturan
+                </Text>
+              </OutlinedButton>
+            </Row>
+
+            <PullToRefreshBox
+              isRefreshing={refreshing}
+              onRefresh={onRefresh}
+              modifiers={[fillMaxWidth(), weight(1)]}
+            >
+              <Column
+                modifiers={[
+                  fillMaxSize(),
+                  verticalScroll(),
+                  padding(20, 4, 20, 110),
                 ]}
               >
-                {formatIdr(snapshot.safeToSpendToday)}
+                {snapshot.isPaydayReached && (
+                  <>
+                    <OutlinedCard
+                      modifiers={[fillMaxWidth()]}
+                      colors={{
+                        containerColor: UANGMU_COLORS.paydayBg,
+                        contentColor: UANGMU_COLORS.ink,
+                      }}
+                      border={{ width: 1, color: UANGMU_COLORS.payday }}
+                    >
+                      <Column modifiers={[fillMaxWidth(), paddingAll(16)]}>
+                        <Text
+                          color={UANGMU_COLORS.payday}
+                          style={{ typography: "titleMedium", fontWeight: "800" }}
+                        >
+                          Siklus baru dimulai
+                        </Text>
+                        <Spacer modifiers={[height(4)]} />
+                        <Text
+                          color={UANGMU_COLORS.ink}
+                          style={{ typography: "bodySmall" }}
+                        >
+                          {`Kamu berhasil menyisakan ${formatIdr(snapshot.actualSaved)} dari target ${formatIdr(snapshot.savingsTarget)}.${
+                            snapshot.savingsShortfall > 0
+                              ? ` Selisih ${formatIdr(snapshot.savingsShortfall)} dari target.`
+                              : " Target tabungan tercapai."
+                          }`}
+                        </Text>
+                        <Spacer modifiers={[height(12)]} />
+                        <Button
+                          onClick={onStartNewCycle}
+                          modifiers={[fillMaxWidth()]}
+                          colors={{
+                            containerColor: UANGMU_COLORS.ink,
+                            contentColor: "#FFFFFF",
+                          }}
+                        >
+                          <Text color="#FFFFFF" style={{ fontWeight: "700" }}>
+                            Mulai siklus berikutnya
+                          </Text>
+                        </Button>
+                      </Column>
+                    </OutlinedCard>
+                    <Spacer modifiers={[height(12)]} />
+                  </>
+                )}
+
+                <OutlinedCard
+                  modifiers={[fillMaxWidth()]}
+                  colors={{
+                    containerColor: UANGMU_COLORS.background,
+                    contentColor: UANGMU_COLORS.ink,
+                  }}
+                  border={{ width: 1, color: UANGMU_COLORS.border }}
+                >
+                  <Column modifiers={[fillMaxWidth(), paddingAll(22)]}>
+                    <Row
+                      modifiers={[fillMaxWidth()]}
+                      verticalAlignment="center"
+                    >
+                      <Box
+                        modifiers={[
+                          size(8, 8),
+                          clip(Shapes.Circle),
+                          background(accent.color),
+                        ]}
+                      />
+                      <Spacer modifiers={[width(6)]} />
+                      <Text
+                        color={accent.color}
+                        style={{ typography: "labelMedium", fontWeight: "700" }}
+                        modifiers={[weight(1)]}
+                      >
+                        {accent.label}
+                      </Text>
+                      <Text
+                        color={UANGMU_COLORS.inkMuted}
+                        style={{ typography: "labelMedium", fontWeight: "600" }}
+                      >
+                        {snapshot.isPaydayReached
+                          ? "Hari gajian"
+                          : `${snapshot.daysRemainingInclToday} hari ke gajian`}
+                      </Text>
+                    </Row>
+
+                    <Spacer modifiers={[height(16)]} />
+
+                    <Text
+                      color={UANGMU_COLORS.inkMuted}
+                      style={{ typography: "bodySmall" }}
+                    >
+                      {snapshot.safeToSpendToday >= 0
+                        ? "Aman dibelanjakan hari ini"
+                        : "Lewat batas hari ini"}
+                    </Text>
+                    <Spacer modifiers={[height(2)]} />
+                    <Text
+                      color={
+                        snapshot.safeToSpendToday < 0
+                          ? accent.color
+                          : UANGMU_COLORS.ink
+                      }
+                      style={{
+                        fontSize: 40,
+                        fontWeight: "800",
+                        letterSpacing: -1.2,
+                      }}
+                    >
+                      {formatIdr(snapshot.safeToSpendToday)}
+                    </Text>
+
+                    <Spacer modifiers={[height(16)]} />
+
+                    <LinearProgressIndicator
+                      progress={drainRatio}
+                      color={accent.color}
+                      trackColor={UANGMU_COLORS.surface}
+                      strokeCap="round"
+                      modifiers={[fillMaxWidth(), height(8)]}
+                    />
+
+                    <Spacer modifiers={[height(18)]} />
+
+                    <Row modifiers={[fillMaxWidth()]} verticalAlignment="top">
+                      <Column modifiers={[weight(1)]}>
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall", fontWeight: "600" }}
+                        >
+                          Besok → gajian
+                        </Text>
+                        <Spacer modifiers={[height(2)]} />
+                        <Text
+                          color={UANGMU_COLORS.ink}
+                          style={{ typography: "titleMedium", fontWeight: "800" }}
+                        >
+                          {`${formatIdr(snapshot.futureDailyPace)}/hari`}
+                        </Text>
+                        {!snapshot.isPaydayReached && snapshot.daysAfterToday > 0 && (
+                          <Text
+                            color={
+                              snapshot.futureDailyDelta < 0
+                                ? UANGMU_COLORS.smoothing
+                                : snapshot.futureDailyDelta > 0
+                                  ? UANGMU_COLORS.healthy
+                                  : UANGMU_COLORS.inkSubtle
+                            }
+                            style={{ typography: "labelSmall", fontWeight: "600" }}
+                          >
+                            {snapshot.futureDailyDelta === 0
+                              ? "Sesuai baseline"
+                              : `${formatIdr(snapshot.futureDailyDelta, { signed: true })}/hari`}
+                          </Text>
+                        )}
+                      </Column>
+
+                      <Spacer modifiers={[width(12)]} />
+                      <VerticalDivider
+                        color={UANGMU_COLORS.border}
+                        thickness={1}
+                        modifiers={[height(54)]}
+                      />
+                      <Spacer modifiers={[width(12)]} />
+
+                      <Column modifiers={[weight(1)]}>
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall", fontWeight: "600" }}
+                        >
+                          {snapshot.eatingIntoSavings > 0
+                            ? "Sisa target tabungan"
+                            : "Sisa dana belanja"}
+                        </Text>
+                        <Spacer modifiers={[height(2)]} />
+                        <Text
+                          color={
+                            snapshot.eatingIntoSavings > 0
+                              ? UANGMU_COLORS.eatingSavings
+                              : UANGMU_COLORS.ink
+                          }
+                          style={{ typography: "titleMedium", fontWeight: "800" }}
+                        >
+                          {snapshot.eatingIntoSavings > 0
+                            ? formatIdr(snapshot.remainingSavingsTarget)
+                            : formatIdr(snapshot.remainingSpendable)}
+                        </Text>
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall" }}
+                        >
+                          {`Target: ${formatIdr(snapshot.savingsTarget)}`}
+                        </Text>
+                      </Column>
+                    </Row>
+
+                    {snapshot.eatingIntoSavings > 0 && (
+                      <>
+                        <Spacer modifiers={[height(16)]} />
+                        <Box
+                          modifiers={[
+                            fillMaxWidth(),
+                            clip(Shapes.RoundedCorner(12)),
+                            background(UANGMU_COLORS.eatingSavingsBg),
+                            paddingAll(12),
+                          ]}
+                        >
+                          <Text
+                            color={UANGMU_COLORS.eatingSavings}
+                            style={{ typography: "bodySmall", fontWeight: "600" }}
+                          >
+                            {`Memakan target tabungan ${formatIdr(snapshot.eatingIntoSavings)}.${
+                              snapshot.deficitBeyondTotal > 0
+                                ? ` Defisit melebihi total dana sebesar ${formatIdr(snapshot.deficitBeyondTotal)}.`
+                                : ""
+                            }`}
+                          </Text>
+                        </Box>
+                      </>
+                    )}
+
+                    {snapshot.eatingIntoSavings === 0 &&
+                      !snapshot.isPaydayReached &&
+                      snapshot.safeToSpendToday < 0 &&
+                      snapshot.daysAfterToday > 0 && (
+                        <>
+                          <Spacer modifiers={[height(16)]} />
+                          <Box
+                            modifiers={[
+                              fillMaxWidth(),
+                              clip(Shapes.RoundedCorner(12)),
+                              background(UANGMU_COLORS.smoothingBg),
+                              paddingAll(12),
+                            ]}
+                          >
+                            <Text
+                              color={UANGMU_COLORS.smoothing}
+                              style={{
+                                typography: "bodySmall",
+                                fontWeight: "600",
+                              }}
+                            >
+                              {`Kelebihan ${formatIdr(Math.abs(snapshot.safeToSpendToday))} hari ini diratakan ke ${snapshot.daysAfterToday} hari berikutnya (${formatIdr(snapshot.futureDailyDelta, { signed: true })}/hari dari baseline).`}
+                            </Text>
+                          </Box>
+                        </>
+                      )}
+                  </Column>
+                </OutlinedCard>
+
+                <Spacer modifiers={[height(24)]} />
+
+                <Text
+                  color={UANGMU_COLORS.inkSubtle}
+                  style={{
+                    typography: "labelSmall",
+                    fontWeight: "700",
+                    letterSpacing: 0.7,
+                  }}
+                >
+                  PENGELUARAN
+                </Text>
+
+                {sections.length === 0 ? (
+                  <Column
+                    modifiers={[fillMaxWidth(), padding(16, 36, 16, 36)]}
+                    horizontalAlignment="center"
+                  >
+                    <Text
+                      color={UANGMU_COLORS.ink}
+                      style={{ typography: "titleSmall", fontWeight: "700" }}
+                    >
+                      Belum ada pengeluaran tercatat
+                    </Text>
+                    <Spacer modifiers={[height(6)]} />
+                    <Text
+                      color={UANGMU_COLORS.inkMuted}
+                      style={{
+                        typography: "bodySmall",
+                        textAlign: "center",
+                      }}
+                    >
+                      Transaksi Bank Jago akan muncul otomatis di sini, atau tekan + untuk mencatat manual.
+                    </Text>
+                  </Column>
+                ) : (
+                  sections.map((section) => (
+                    <Column key={section.dateKey} modifiers={[fillMaxWidth()]}>
+                      <Spacer modifiers={[height(12)]} />
+                      <Text
+                        color={UANGMU_COLORS.inkMuted}
+                        style={{ typography: "labelLarge", fontWeight: "700" }}
+                      >
+                        {section.title}
+                      </Text>
+                      <Spacer modifiers={[height(4)]} />
+                      {section.data.map((item) => {
+                        const isDisputed = item.status === "disputed";
+                        const dailyImpact = computeEntryDailyImpact(
+                          item.amount,
+                          item.occurredDateKey,
+                          snapshot.paydayDateKey
+                        );
+                        return (
+                          <Column key={item.id} modifiers={[fillMaxWidth()]}>
+                            <Row
+                              modifiers={[
+                                fillMaxWidth(),
+                                clickable(() => onSelectEntry(item)),
+                                padding(0, 14, 0, 14),
+                              ]}
+                              horizontalArrangement="spaceBetween"
+                              verticalAlignment="center"
+                            >
+                              <Column modifiers={[weight(1)]}>
+                                <Text
+                                  color={
+                                    isDisputed
+                                      ? UANGMU_COLORS.inkSubtle
+                                      : UANGMU_COLORS.ink
+                                  }
+                                  style={{
+                                    typography: "bodyLarge",
+                                    fontWeight: "600",
+                                  }}
+                                  maxLines={1}
+                                >
+                                  {item.merchant}
+                                </Text>
+                                <Text
+                                  color={UANGMU_COLORS.inkSubtle}
+                                  style={{ typography: "bodySmall" }}
+                                >
+                                  {`${formatWibTime(item.occurredAt)} WIB${isDisputed ? " · Diabaikan" : ""}`}
+                                </Text>
+                              </Column>
+                              <Spacer modifiers={[width(12)]} />
+                              <Column horizontalAlignment="end">
+                                <Text
+                                  color={
+                                    isDisputed
+                                      ? UANGMU_COLORS.inkSubtle
+                                      : UANGMU_COLORS.ink
+                                  }
+                                  style={{
+                                    typography: "bodyLarge",
+                                    fontWeight: "700",
+                                    textDecoration: isDisputed
+                                      ? "lineThrough"
+                                      : "none",
+                                  }}
+                                >
+                                  {formatIdr(item.amount)}
+                                </Text>
+                                {!isDisputed && (
+                                  <Text
+                                    color={UANGMU_COLORS.inkSubtle}
+                                    style={{ typography: "labelSmall" }}
+                                  >
+                                    {`-${formatIdr(dailyImpact)}/hari`}
+                                  </Text>
+                                )}
+                              </Column>
+                            </Row>
+                            <HorizontalDivider
+                              color={UANGMU_COLORS.border}
+                              thickness={1}
+                            />
+                          </Column>
+                        );
+                      })}
+                    </Column>
+                  ))
+                )}
+              </Column>
+            </PullToRefreshBox>
+          </Column>
+
+          <FloatingActionButton
+            onClick={onOpenManualSpend}
+            containerColor={UANGMU_COLORS.ink}
+            modifiers={[align("bottomEnd"), padding(0, 0, 20, 24)]}
+          >
+            <FloatingActionButton.Icon>
+              <Text
+                color="#FFFFFF"
+                style={{ fontSize: 28, fontWeight: "400" }}
+              >
+                +
               </Text>
-
-              <View style={styles.track}>
-                <View
-                  style={[
-                    styles.fill,
-                    {
-                      width: `${Math.round(drainRatio * 100)}%`,
-                      backgroundColor: accent.color,
-                    },
-                  ]}
-                />
-              </View>
-
-              <View style={styles.metricsRow}>
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>Besok → gajian</Text>
-                  <Text style={styles.metricValue}>
-                    {formatIdr(snapshot.futureDailyPace)}/hari
-                  </Text>
-                  {!snapshot.isPaydayReached && snapshot.daysAfterToday > 0 && (
-                    <Text
-                      style={[
-                        styles.metricDelta,
-                        {
-                          color:
-                            snapshot.futureDailyDelta < 0
-                              ? UANGMU_COLORS.smoothing
-                              : snapshot.futureDailyDelta > 0
-                                ? UANGMU_COLORS.healthy
-                                : UANGMU_COLORS.inkSubtle,
-                        },
-                      ]}
-                    >
-                      {snapshot.futureDailyDelta === 0
-                        ? "Sesuai baseline"
-                        : `${formatIdr(snapshot.futureDailyDelta, { signed: true })}/hari`}
-                    </Text>
-                  )}
-                </View>
-
-                <View style={styles.metricDivider} />
-
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>
-                    {snapshot.eatingIntoSavings > 0
-                      ? "Sisa target tabungan"
-                      : "Sisa dana belanja"}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.metricValue,
-                      snapshot.eatingIntoSavings > 0 && {
-                        color: UANGMU_COLORS.eatingSavings,
-                      },
-                    ]}
-                  >
-                    {snapshot.eatingIntoSavings > 0
-                      ? formatIdr(snapshot.remainingSavingsTarget)
-                      : formatIdr(snapshot.remainingSpendable)}
-                  </Text>
-                  <Text style={styles.metricSub}>
-                    Target: {formatIdr(snapshot.savingsTarget)}
-                  </Text>
-                </View>
-              </View>
-
-              {snapshot.eatingIntoSavings > 0 && (
-                <View
-                  style={[
-                    styles.callout,
-                    { backgroundColor: UANGMU_COLORS.eatingSavingsBg },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.calloutText,
-                      { color: UANGMU_COLORS.eatingSavings },
-                    ]}
-                  >
-                    Memakan target tabungan {formatIdr(snapshot.eatingIntoSavings)}.
-                    {snapshot.deficitBeyondTotal > 0
-                      ? ` Defisit melebihi total dana sebesar ${formatIdr(snapshot.deficitBeyondTotal)}.`
-                      : ""}
-                  </Text>
-                </View>
-              )}
-
-              {snapshot.eatingIntoSavings === 0 &&
-                !snapshot.isPaydayReached &&
-                snapshot.safeToSpendToday < 0 &&
-                snapshot.daysAfterToday > 0 && (
-                  <View
-                    style={[
-                      styles.callout,
-                      { backgroundColor: UANGMU_COLORS.smoothingBg },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.calloutText,
-                        { color: UANGMU_COLORS.smoothing },
-                      ]}
-                    >
-                      Kelebihan {formatIdr(Math.abs(snapshot.safeToSpendToday))} hari ini diratakan ke{" "}
-                      {snapshot.daysAfterToday} hari berikutnya ({formatIdr(snapshot.futureDailyDelta, { signed: true })}/hari dari baseline).
-                    </Text>
-                  </View>
-                )}
-            </View>
-
-            <Text style={styles.feedHeading}>Pengeluaran</Text>
-          </View>
-        }
-        renderSectionHeader={({ section }) => (
-          <Text style={styles.sectionHeader}>{section.title}</Text>
-        )}
-        renderItem={({ item }) => {
-          const isDisputed = item.status === "disputed";
-          const dailyImpact = computeEntryDailyImpact(
-            item.amount,
-            item.occurredDateKey,
-            snapshot.paydayDateKey
-          );
-          return (
-            <Pressable
-              onPress={() => onSelectEntry(item)}
-              style={({ pressed }) => [
-                styles.row,
-                pressed && styles.rowPressed,
-              ]}
-            >
-              <View style={styles.rowLeft}>
-                <Text
-                  style={[
-                    styles.rowMerchant,
-                    isDisputed && styles.rowMuted,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {item.merchant}
-                </Text>
-                <Text style={styles.rowTime}>
-                  {formatWibTime(item.occurredAt)} WIB
-                  {isDisputed ? " · Diabaikan" : ""}
-                </Text>
-              </View>
-              <View style={styles.rowRight}>
-                <Text
-                  style={[
-                    styles.rowAmount,
-                    isDisputed && styles.rowMutedStrike,
-                  ]}
-                >
-                  {formatIdr(item.amount)}
-                </Text>
-                {!isDisputed && (
-                  <Text style={styles.rowImpact}>
-                    -{formatIdr(dailyImpact)}/hari
-                  </Text>
-                )}
-              </View>
-            </Pressable>
-          );
-        }}
-        ListEmptyComponent={
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyTitle}>Belum ada pengeluaran tercatat</Text>
-            <Text style={styles.emptySubtitle}>
-              Transaksi Bank Jago akan muncul otomatis di sini, atau tekan + untuk mencatat manual.
-            </Text>
-          </View>
-        }
-      />
-
-      <Pressable
-        onPress={onOpenManualSpend}
-        style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
-        accessibilityLabel="Catat pengeluaran manual"
-      >
-        <Text style={styles.fabText}>+</Text>
-      </Pressable>
+            </FloatingActionButton.Icon>
+          </FloatingActionButton>
+        </Box>
+      </M3Host>
     </SafeAreaView>
   );
 }
@@ -324,262 +534,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: UANGMU_COLORS.background,
   },
-  topBar: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingVertical: UANGMU_SPACING.md,
-  },
-  brand: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: UANGMU_COLORS.ink,
-    letterSpacing: -0.6,
-  },
-  settingsBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: UANGMU_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-  },
-  settingsBtnText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  listContent: {
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingBottom: 110,
-  },
-  paydayCard: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.payday,
-    backgroundColor: UANGMU_COLORS.paydayBg,
-    borderRadius: UANGMU_RADIUS.lg,
-    padding: UANGMU_SPACING.lg,
-    marginBottom: UANGMU_SPACING.md,
-  },
-  paydayTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: UANGMU_COLORS.payday,
-  },
-  paydayBody: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: UANGMU_COLORS.ink,
-    marginTop: 4,
-  },
-  paydayBtn: {
-    marginTop: UANGMU_SPACING.md,
-    backgroundColor: UANGMU_COLORS.ink,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 11,
-    alignItems: "center",
-  },
-  paydayBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  gaugeCard: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.xl,
-    padding: UANGMU_SPACING.xl,
-    backgroundColor: UANGMU_COLORS.background,
-    marginTop: UANGMU_SPACING.xs,
-  },
-  stateRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginRight: 6,
-  },
-  stateLabel: {
-    fontSize: 12,
-    fontWeight: "700",
+  host: {
     flex: 1,
-  },
-  daysBadge: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-  },
-  gaugeCaption: {
-    fontSize: 13,
-    color: UANGMU_COLORS.inkMuted,
-  },
-  heroAmount: {
-    fontSize: 40,
-    fontWeight: "800",
-    color: UANGMU_COLORS.ink,
-    letterSpacing: -1.2,
-    marginTop: 2,
-  },
-  track: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: UANGMU_COLORS.surface,
-    overflow: "hidden",
-    marginTop: UANGMU_SPACING.lg,
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  fill: {
-    height: "100%",
-    borderRadius: 4,
-  },
-  metricsRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-  },
-  metricCol: {
-    flex: 1,
-  },
-  metricDivider: {
-    width: 1,
-    backgroundColor: UANGMU_COLORS.border,
-    alignSelf: "stretch",
-    marginHorizontal: UANGMU_SPACING.md,
-  },
-  metricLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkSubtle,
-  },
-  metricValue: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: UANGMU_COLORS.ink,
-    marginTop: 2,
-  },
-  metricDelta: {
-    fontSize: 12,
-    fontWeight: "600",
-    marginTop: 2,
-  },
-  metricSub: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkSubtle,
-    marginTop: 2,
-  },
-  callout: {
-    marginTop: UANGMU_SPACING.lg,
-    padding: UANGMU_SPACING.md,
-    borderRadius: UANGMU_RADIUS.md,
-  },
-  calloutText: {
-    fontSize: 12,
-    lineHeight: 18,
-    fontWeight: "600",
-  },
-  feedHeading: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: UANGMU_COLORS.inkSubtle,
-    textTransform: "uppercase",
-    letterSpacing: 0.7,
-    marginTop: UANGMU_SPACING.xl,
-    marginBottom: UANGMU_SPACING.sm,
-  },
-  sectionHeader: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: UANGMU_SPACING.md,
-    marginBottom: 4,
-  },
-  row: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: UANGMU_COLORS.border,
-  },
-  rowPressed: {
-    opacity: 0.6,
-  },
-  rowLeft: {
-    flex: 1,
-    paddingRight: UANGMU_SPACING.md,
-  },
-  rowMerchant: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  rowTime: {
-    fontSize: 12,
-    color: UANGMU_COLORS.inkSubtle,
-    marginTop: 2,
-  },
-  rowRight: {
-    alignItems: "flex-end",
-  },
-  rowAmount: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  rowImpact: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkSubtle,
-    marginTop: 2,
-  },
-  rowMuted: {
-    color: UANGMU_COLORS.inkSubtle,
-  },
-  rowMutedStrike: {
-    color: UANGMU_COLORS.inkSubtle,
-    textDecorationLine: "line-through",
-  },
-  emptyBox: {
-    paddingVertical: UANGMU_SPACING.xxl,
-    alignItems: "center",
-  },
-  emptyTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  emptySubtitle: {
-    fontSize: 13,
-    color: UANGMU_COLORS.inkMuted,
-    textAlign: "center",
-    marginTop: 6,
-    lineHeight: 19,
-  },
-  fab: {
-    position: "absolute",
-    right: UANGMU_SPACING.xl,
-    bottom: UANGMU_SPACING.xl,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: UANGMU_COLORS.ink,
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 4,
-    shadowColor: "#000",
-    shadowOpacity: 0.16,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
-  },
-  fabPressed: {
-    opacity: 0.8,
-  },
-  fabText: {
-    color: "#FFFFFF",
-    fontSize: 28,
-    fontWeight: "400",
-    marginTop: -2,
   },
 });

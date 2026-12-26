@@ -564,3 +564,32 @@ export async function listSignalLogs(limit = 150): Promise<HandlerSignalLog[]> {
     createdAt: row.created_at,
   }));
 }
+
+export async function deleteSpendingEntry(entryId: string): Promise<void> {
+  const db = await initDb();
+  await db.runAsync(
+    `UPDATE "handler_signal_logs" SET "linked_entry_id" = NULL WHERE "linked_entry_id" = ?`,
+    entryId
+  );
+  await db.runAsync(`DELETE FROM "spending_entries" WHERE "id" = ?`, entryId);
+}
+
+export async function deleteSignalLog(
+  logId: string,
+  deleteLinkedEntry = true
+): Promise<void> {
+  const db = await initDb();
+  const row = await db.getFirstAsync<{ linked_entry_id: string | null }>(
+    `SELECT "linked_entry_id" FROM "handler_signal_logs" WHERE "id" = ? LIMIT 1`,
+    logId
+  );
+  await db.runAsync(`DELETE FROM "handler_signal_logs" WHERE "id" = ?`, logId);
+  if (deleteLinkedEntry && row?.linked_entry_id) {
+    await deleteSpendingEntry(row.linked_entry_id);
+  }
+}
+
+export async function clearAllSignalLogs(): Promise<void> {
+  const db = await initDb();
+  await db.runAsync(`DELETE FROM "handler_signal_logs"`);
+}

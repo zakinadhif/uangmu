@@ -1,14 +1,32 @@
 import React, { useEffect, useState } from "react";
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { StyleSheet, TextInput, View } from "react-native";
 import * as Haptics from "expo-haptics";
+import {
+  AlertDialog,
+  Box,
+  Button,
+  Column,
+  HorizontalDivider,
+  ModalBottomSheet,
+  OutlinedButton,
+  OutlinedCard,
+  RNHostView,
+  Row,
+  Spacer,
+  Text,
+  TextButton,
+} from "@expo/ui/jetpack-compose";
+import {
+  background,
+  clickable,
+  fillMaxWidth,
+  height,
+  padding,
+  paddingAll,
+  verticalScroll,
+  weight,
+  width,
+} from "@expo/ui/jetpack-compose/modifiers";
 import {
   computeEntryDailyImpact,
   formatIdr,
@@ -17,18 +35,23 @@ import {
   type EntryEvidence,
   type SpendingEntry,
 } from "@uangmu/shared";
-import { UANGMU_COLORS, UANGMU_RADIUS, UANGMU_SPACING } from "../theme/uangmu";
+import { UANGMU_COLORS } from "../theme/uangmu";
+import { M3Host } from "./M3Host";
 
 interface EntryDetailSheetProps {
   entry: (SpendingEntry & { evidences: EntryEvidence[] }) | null;
   paydayDateKey: string;
   onClose: () => void;
-  onToggleDispute: (entryId: string, nextStatus: "active" | "disputed") => Promise<void>;
+  onToggleDispute: (
+    entryId: string,
+    nextStatus: "active" | "disputed"
+  ) => Promise<void>;
   onSaveEdit: (
     entryId: string,
     updates: { amount: number; merchant: string; note: string | null }
   ) => Promise<void>;
   onUnmergeEvidence: (evidence: EntryEvidence) => Promise<void>;
+  onDeleteEntry: (entryId: string) => Promise<void>;
 }
 
 function channelLabel(channel: EntryEvidence["channel"]): string {
@@ -49,12 +72,16 @@ export function EntryDetailSheet({
   onToggleDispute,
   onSaveEdit,
   onUnmergeEvidence,
+  onDeleteEntry,
 }: EntryDetailSheetProps) {
   const [editing, setEditing] = useState(false);
   const [merchantText, setMerchantText] = useState("");
   const [amountText, setAmountText] = useState("");
   const [noteText, setNoteText] = useState("");
-  const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
+  const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(
+    null
+  );
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const entryId = entry?.id ?? null;
 
@@ -66,6 +93,7 @@ export function EntryDetailSheet({
     }
     setEditing(false);
     setExpandedEvidenceId(null);
+    setConfirmDeleteOpen(false);
     // Reset only when switching to a different transaction ID, not on background refresh
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entryId]);
@@ -93,365 +121,363 @@ export function EntryDetailSheet({
 
   const handleDispute = async () => {
     await onToggleDispute(entry.id, isDisputed ? "active" : "disputed");
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(
+      () => {}
+    );
+    onClose();
+  };
+
+  const handleConfirmDelete = async () => {
+    setConfirmDeleteOpen(false);
+    await onDeleteEntry(entry.id);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(
+      () => {}
+    );
     onClose();
   };
 
   return (
-    <Modal
-      visible={Boolean(entry)}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <View style={styles.backdrop}>
-        <Pressable style={styles.dismissArea} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <View style={styles.headerRow}>
-            <Text style={styles.title}>Detail & Bukti Sumber</Text>
-            <Pressable onPress={onClose} hitSlop={10}>
-              <Text style={styles.closeText}>Tutup</Text>
-            </Pressable>
-          </View>
+    <M3Host>
+      <ModalBottomSheet
+        onDismissRequest={onClose}
+        skipPartiallyExpanded
+        containerColor={UANGMU_COLORS.background}
+        contentColor={UANGMU_COLORS.ink}
+      >
+        <Column
+          modifiers={[
+            fillMaxWidth(),
+            verticalScroll(),
+            padding(24, 4, 24, 32),
+          ]}
+        >
+          <Row
+            modifiers={[fillMaxWidth()]}
+            horizontalArrangement="spaceBetween"
+            verticalAlignment="center"
+          >
+            <Text
+              color={UANGMU_COLORS.ink}
+              style={{ typography: "titleMedium", fontWeight: "700" }}
+            >
+              Detail & Bukti Sumber
+            </Text>
+            <TextButton onClick={onClose}>
+              <Text color={UANGMU_COLORS.inkMuted}>Tutup</Text>
+            </TextButton>
+          </Row>
 
-          <ScrollView showsVerticalScrollIndicator={false}>
-            <View style={styles.heroBlock}>
-              <Text style={[styles.amount, isDisputed && styles.strikethrough]}>
-                {formatIdr(entry.amount)}
-              </Text>
-              <Text style={styles.merchant}>{entry.merchant}</Text>
-              <Text style={styles.meta}>
-                {formatWibDateLabel(entry.occurredDateKey)} · {formatWibTime(entry.occurredAt)} WIB
-                {isDisputed
-                  ? " · Diabaikan"
-                  : ` · Dampak -${formatIdr(dailyImpact)}/hari`}
-              </Text>
-            </View>
+          <Spacer modifiers={[height(8)]} />
 
-            {editing ? (
-              <View style={styles.editBox}>
-                <Text style={styles.fieldLabel}>Nominal (Rp)</Text>
+          <Text
+            color={isDisputed ? UANGMU_COLORS.inkSubtle : UANGMU_COLORS.ink}
+            style={{
+              fontSize: 34,
+              fontWeight: "800",
+              letterSpacing: -0.8,
+              textDecoration: isDisputed ? "lineThrough" : "none",
+            }}
+          >
+            {formatIdr(entry.amount)}
+          </Text>
+          <Spacer modifiers={[height(4)]} />
+          <Text
+            color={UANGMU_COLORS.ink}
+            style={{ typography: "titleMedium", fontWeight: "600" }}
+          >
+            {entry.merchant}
+          </Text>
+          <Spacer modifiers={[height(4)]} />
+          <Text
+            color={UANGMU_COLORS.inkMuted}
+            style={{ typography: "bodySmall" }}
+          >
+            {formatWibDateLabel(entry.occurredDateKey)} ·{" "}
+            {formatWibTime(entry.occurredAt)} WIB
+            {isDisputed
+              ? " · Diabaikan"
+              : ` · Dampak -${formatIdr(dailyImpact)}/hari`}
+          </Text>
+
+          <Spacer modifiers={[height(14)]} />
+          <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+          <Spacer modifiers={[height(14)]} />
+
+          {editing ? (
+            <Column
+              modifiers={[
+                fillMaxWidth(),
+                background(UANGMU_COLORS.surface),
+                paddingAll(14),
+              ]}
+            >
+              <Text
+                color={UANGMU_COLORS.inkMuted}
+                style={{ typography: "labelMedium", fontWeight: "600" }}
+              >
+                Nominal (Rp)
+              </Text>
+              <Spacer modifiers={[height(4)]} />
+              <RNHostView matchContents={{ vertical: true }}>
                 <TextInput
                   style={styles.input}
                   keyboardType="number-pad"
                   value={amountText}
                   onChangeText={(t) => setAmountText(t.replace(/\D/g, ""))}
                 />
-                <Text style={styles.fieldLabel}>Merchant</Text>
+              </RNHostView>
+
+              <Spacer modifiers={[height(10)]} />
+              <Text
+                color={UANGMU_COLORS.inkMuted}
+                style={{ typography: "labelMedium", fontWeight: "600" }}
+              >
+                Merchant
+              </Text>
+              <Spacer modifiers={[height(4)]} />
+              <RNHostView matchContents={{ vertical: true }}>
                 <TextInput
                   style={styles.input}
                   value={merchantText}
                   onChangeText={setMerchantText}
                 />
-                <Text style={styles.fieldLabel}>Catatan</Text>
+              </RNHostView>
+
+              <Spacer modifiers={[height(10)]} />
+              <Text
+                color={UANGMU_COLORS.inkMuted}
+                style={{ typography: "labelMedium", fontWeight: "600" }}
+              >
+                Catatan
+              </Text>
+              <Spacer modifiers={[height(4)]} />
+              <RNHostView matchContents={{ vertical: true }}>
                 <TextInput
                   style={styles.input}
                   value={noteText}
                   onChangeText={setNoteText}
                   placeholder="Opsional"
+                  placeholderTextColor={UANGMU_COLORS.inkSubtle}
                 />
-                <View style={styles.editActions}>
-                  <Pressable
-                    style={styles.secondaryBtn}
-                    onPress={() => setEditing(false)}
-                  >
-                    <Text style={styles.secondaryBtnText}>Batal</Text>
-                  </Pressable>
-                  <Pressable
-                    style={styles.primaryBtn}
-                    onPress={() => void handleSaveEdit()}
-                  >
-                    <Text style={styles.primaryBtnText}>Simpan</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.actionRow}>
-                <Pressable
-                  style={styles.secondaryBtn}
-                  onPress={() => {
-                    setMerchantText(entry.merchant);
-                    setAmountText(String(entry.amount));
-                    setNoteText(entry.note ?? "");
-                    setEditing(true);
+              </RNHostView>
+
+              <Spacer modifiers={[height(14)]} />
+              <Row modifiers={[fillMaxWidth()]}>
+                <OutlinedButton
+                  onClick={() => setEditing(false)}
+                  modifiers={[weight(1)]}
+                >
+                  <Text color={UANGMU_COLORS.ink}>Batal</Text>
+                </OutlinedButton>
+                <Spacer modifiers={[width(10)]} />
+                <Button
+                  onClick={() => void handleSaveEdit()}
+                  modifiers={[weight(1)]}
+                  colors={{
+                    containerColor: UANGMU_COLORS.ink,
+                    contentColor: "#FFFFFF",
                   }}
                 >
-                  <Text style={styles.secondaryBtnText}>Edit nominal / nama</Text>
-                </Pressable>
-                <Pressable
-                  style={[
-                    styles.disputeBtn,
-                    isDisputed && styles.restoreBtn,
-                  ]}
-                  onPress={() => void handleDispute()}
+                  <Text color="#FFFFFF">Simpan</Text>
+                </Button>
+              </Row>
+            </Column>
+          ) : (
+            <Row modifiers={[fillMaxWidth()]}>
+              <OutlinedButton
+                onClick={() => {
+                  setMerchantText(entry.merchant);
+                  setAmountText(String(entry.amount));
+                  setNoteText(entry.note ?? "");
+                  setEditing(true);
+                }}
+                modifiers={[weight(1)]}
+              >
+                <Text color={UANGMU_COLORS.ink}>Edit</Text>
+              </OutlinedButton>
+              <Spacer modifiers={[width(10)]} />
+              <Button
+                onClick={() => void handleDispute()}
+                modifiers={[weight(1)]}
+                colors={{
+                  containerColor: isDisputed
+                    ? UANGMU_COLORS.healthyBg
+                    : UANGMU_COLORS.eatingSavingsBg,
+                  contentColor: isDisputed
+                    ? UANGMU_COLORS.healthy
+                    : UANGMU_COLORS.eatingSavings,
+                }}
+              >
+                <Text
+                  color={
+                    isDisputed
+                      ? UANGMU_COLORS.healthy
+                      : UANGMU_COLORS.eatingSavings
+                  }
+                  style={{ fontWeight: "700" }}
                 >
-                  <Text
-                    style={[
-                      styles.disputeBtnText,
-                      isDisputed && styles.restoreBtnText,
-                    ]}
-                  >
-                    {isDisputed ? "Pulihkan" : "Bukan pengeluaran"}
-                  </Text>
-                </Pressable>
-              </View>
-            )}
+                  {isDisputed ? "Pulihkan" : "Bukan pengeluaran"}
+                </Text>
+              </Button>
+            </Row>
+          )}
 
-            <Text style={styles.sectionTitle}>
-              Bukti Terlampir ({entry.evidences.length})
-            </Text>
-            {entry.evidences.map((ev) => {
-              const expanded = expandedEvidenceId === ev.id;
-              return (
-                <View key={ev.id} style={styles.evidenceCard}>
-                  <Pressable
-                    onPress={() =>
-                      setExpandedEvidenceId(expanded ? null : ev.id)
-                    }
-                    style={styles.evidenceHeader}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.evidenceChannel}>
-                        {channelLabel(ev.channel)}
-                      </Text>
-                      <Text style={styles.evidenceSummary} numberOfLines={2}>
-                        {ev.rawSummary}
-                      </Text>
-                    </View>
-                    <Text style={styles.expandGlyph}>{expanded ? "−" : "+"}</Text>
-                  </Pressable>
+          <Spacer modifiers={[height(20)]} />
+          <Text
+            color={UANGMU_COLORS.inkMuted}
+            style={{
+              typography: "labelSmall",
+              fontWeight: "700",
+              letterSpacing: 0.6,
+            }}
+          >
+            {`BUKTI TERLAMPIR (${entry.evidences.length})`}
+          </Text>
+          <Spacer modifiers={[height(8)]} />
 
-                  {expanded && (
-                    <View style={styles.evidenceBody}>
-                      <Text style={styles.evidencePayload}>{ev.rawPayload}</Text>
-                      {entry.evidences.length > 1 && (
-                        <Pressable
-                          style={styles.unmergeBtn}
-                          onPress={() => void onUnmergeEvidence(ev)}
+          {entry.evidences.map((ev) => {
+            const expanded = expandedEvidenceId === ev.id;
+            return (
+              <Column key={ev.id} modifiers={[fillMaxWidth()]}>
+                <OutlinedCard
+                  modifiers={[fillMaxWidth()]}
+                  colors={{
+                    containerColor: UANGMU_COLORS.background,
+                    contentColor: UANGMU_COLORS.ink,
+                  }}
+                  border={{ width: 1, color: UANGMU_COLORS.border }}
+                >
+                  <Column modifiers={[fillMaxWidth()]}>
+                    <Row
+                      modifiers={[
+                        fillMaxWidth(),
+                        clickable(() =>
+                          setExpandedEvidenceId(expanded ? null : ev.id)
+                        ),
+                        paddingAll(14),
+                      ]}
+                      horizontalArrangement="spaceBetween"
+                      verticalAlignment="center"
+                    >
+                      <Column modifiers={[weight(1)]}>
+                        <Text
+                          color={UANGMU_COLORS.ink}
+                          style={{ typography: "titleSmall", fontWeight: "700" }}
                         >
-                          <Text style={styles.unmergeText}>
-                            Pisahkan menjadi entri tersendiri
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  )}
-                </View>
-              );
-            })}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+                          {channelLabel(ev.channel)}
+                        </Text>
+                        <Text
+                          color={UANGMU_COLORS.inkMuted}
+                          style={{ typography: "bodySmall" }}
+                          maxLines={2}
+                        >
+                          {ev.rawSummary}
+                        </Text>
+                      </Column>
+                      <Spacer modifiers={[width(10)]} />
+                      <Text
+                        color={UANGMU_COLORS.inkMuted}
+                        style={{ fontSize: 18, fontWeight: "600" }}
+                      >
+                        {expanded ? "−" : "+"}
+                      </Text>
+                    </Row>
+
+                    {expanded && (
+                      <Box
+                        modifiers={[
+                          fillMaxWidth(),
+                          background(UANGMU_COLORS.surface),
+                          paddingAll(12),
+                        ]}
+                      >
+                        <Column modifiers={[fillMaxWidth()]}>
+                          <RNHostView matchContents={{ vertical: true }}>
+                            <View>
+                              <Text
+                                color={UANGMU_COLORS.inkMuted}
+                                style={{
+                                  fontFamily: "monospace",
+                                  fontSize: 11,
+                                }}
+                              >
+                                {ev.rawPayload}
+                              </Text>
+                            </View>
+                          </RNHostView>
+                          {entry.evidences.length > 1 && (
+                            <>
+                              <Spacer modifiers={[height(10)]} />
+                              <OutlinedButton
+                                onClick={() => void onUnmergeEvidence(ev)}
+                                modifiers={[fillMaxWidth()]}
+                              >
+                                <Text color={UANGMU_COLORS.ink}>
+                                  Pisahkan menjadi entri tersendiri
+                                </Text>
+                              </OutlinedButton>
+                            </>
+                          )}
+                        </Column>
+                      </Box>
+                    )}
+                  </Column>
+                </OutlinedCard>
+                <Spacer modifiers={[height(8)]} />
+              </Column>
+            );
+          })}
+
+          <Spacer modifiers={[height(12)]} />
+          <TextButton
+            onClick={() => setConfirmDeleteOpen(true)}
+            modifiers={[fillMaxWidth()]}
+          >
+            <Text
+              color={UANGMU_COLORS.eatingSavings}
+              style={{ fontWeight: "700" }}
+            >
+              Hapus pengeluaran permanen
+            </Text>
+          </TextButton>
+        </Column>
+      </ModalBottomSheet>
+
+      {confirmDeleteOpen && (
+        <AlertDialog onDismissRequest={() => setConfirmDeleteOpen(false)}>
+          <AlertDialog.Title>
+            <Text>Hapus pengeluaran?</Text>
+          </AlertDialog.Title>
+          <AlertDialog.Text>
+            <Text>
+              {`${entry.merchant} (${formatIdr(entry.amount)}) akan dihapus permanen beserta bukti terlampirnya.`}
+            </Text>
+          </AlertDialog.Text>
+          <AlertDialog.DismissButton>
+            <TextButton onClick={() => setConfirmDeleteOpen(false)}>
+              <Text>Batal</Text>
+            </TextButton>
+          </AlertDialog.DismissButton>
+          <AlertDialog.ConfirmButton>
+            <TextButton onClick={() => void handleConfirmDelete()}>
+              <Text color={UANGMU_COLORS.eatingSavings}>Hapus</Text>
+            </TextButton>
+          </AlertDialog.ConfirmButton>
+        </AlertDialog>
+      )}
+    </M3Host>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.35)",
-  },
-  dismissArea: {
-    flex: 1,
-  },
-  sheet: {
-    maxHeight: "86%",
-    backgroundColor: UANGMU_COLORS.background,
-    borderTopLeftRadius: UANGMU_RADIUS.xl,
-    borderTopRightRadius: UANGMU_RADIUS.xl,
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingTop: UANGMU_SPACING.sm,
-    paddingBottom: UANGMU_SPACING.xxl,
-  },
-  handle: {
-    alignSelf: "center",
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: UANGMU_COLORS.border,
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: UANGMU_SPACING.md,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  closeText: {
-    fontSize: 14,
-    color: UANGMU_COLORS.inkMuted,
-  },
-  heroBlock: {
-    paddingVertical: UANGMU_SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: UANGMU_COLORS.border,
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  amount: {
-    fontSize: 34,
-    fontWeight: "800",
-    color: UANGMU_COLORS.ink,
-    letterSpacing: -0.8,
-  },
-  strikethrough: {
-    textDecorationLine: "line-through",
-    color: UANGMU_COLORS.inkSubtle,
-  },
-  merchant: {
-    fontSize: 17,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-    marginTop: 4,
-  },
-  meta: {
-    fontSize: 13,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 6,
-  },
-  actionRow: {
-    flexDirection: "row",
-    gap: 10,
-    marginBottom: UANGMU_SPACING.xl,
-  },
-  secondaryBtn: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 12,
-    alignItems: "center",
-  },
-  secondaryBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  primaryBtn: {
-    flex: 1,
-    backgroundColor: UANGMU_COLORS.ink,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 12,
-    alignItems: "center",
-  },
-  primaryBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#FFFFFF",
-  },
-  disputeBtn: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.eatingSavings,
-    backgroundColor: UANGMU_COLORS.eatingSavingsBg,
-    borderRadius: UANGMU_RADIUS.md,
-    paddingVertical: 12,
-    alignItems: "center",
-  },
-  disputeBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: UANGMU_COLORS.eatingSavings,
-  },
-  restoreBtn: {
-    borderColor: UANGMU_COLORS.healthy,
-    backgroundColor: UANGMU_COLORS.healthyBg,
-  },
-  restoreBtnText: {
-    color: UANGMU_COLORS.healthy,
-  },
-  editBox: {
-    marginBottom: UANGMU_SPACING.xl,
-    padding: UANGMU_SPACING.md,
-    borderRadius: UANGMU_RADIUS.md,
-    backgroundColor: UANGMU_COLORS.surface,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-    marginBottom: 4,
-    marginTop: 8,
-  },
   input: {
     backgroundColor: UANGMU_COLORS.background,
     borderWidth: 1,
     borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.sm,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
-    color: UANGMU_COLORS.ink,
-  },
-  editActions: {
-    flexDirection: "row",
-    gap: 10,
-    marginTop: UANGMU_SPACING.md,
-  },
-  sectionTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: UANGMU_COLORS.inkMuted,
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
-    marginBottom: UANGMU_SPACING.sm,
-  },
-  evidenceCard: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.border,
-    borderRadius: UANGMU_RADIUS.md,
-    marginBottom: UANGMU_SPACING.sm,
-    backgroundColor: UANGMU_COLORS.background,
-  },
-  evidenceHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    padding: UANGMU_SPACING.md,
-    gap: 12,
-  },
-  evidenceChannel: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  evidenceSummary: {
-    fontSize: 12,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 2,
-  },
-  expandGlyph: {
-    fontSize: 18,
-    fontWeight: "600",
-    color: UANGMU_COLORS.inkMuted,
-  },
-  evidenceBody: {
-    borderTopWidth: 1,
-    borderTopColor: UANGMU_COLORS.border,
-    padding: UANGMU_SPACING.md,
-    backgroundColor: UANGMU_COLORS.surface,
-  },
-  evidencePayload: {
-    fontSize: 11,
-    fontFamily: "monospace",
-    color: UANGMU_COLORS.inkMuted,
-  },
-  unmergeBtn: {
-    marginTop: UANGMU_SPACING.md,
-    paddingVertical: 8,
-    alignItems: "center",
-    borderRadius: UANGMU_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.borderStrong,
-  },
-  unmergeText: {
-    fontSize: 12,
-    fontWeight: "600",
     color: UANGMU_COLORS.ink,
   },
 });

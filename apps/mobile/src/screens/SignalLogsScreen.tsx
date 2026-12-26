@@ -1,24 +1,44 @@
-import React from "react";
-import {
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import React, { useState } from "react";
+import { StyleSheet } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  AlertDialog,
+  Card,
+  Column,
+  FlowRow,
+  HorizontalDivider,
+  OutlinedButton,
+  Row,
+  Spacer,
+  Text,
+  TextButton,
+} from "@expo/ui/jetpack-compose";
+import {
+  fillMaxSize,
+  fillMaxWidth,
+  height,
+  padding,
+  paddingAll,
+  verticalScroll,
+  weight,
+} from "@expo/ui/jetpack-compose/modifiers";
 import {
   formatIdr,
   formatWibDateLabel,
   formatWibTime,
   type HandlerSignalLog,
 } from "@uangmu/shared";
-import { UANGMU_COLORS, UANGMU_RADIUS, UANGMU_SPACING } from "../theme/uangmu";
+import { M3Host } from "../components/M3Host";
+import { UANGMU_COLORS } from "../theme/uangmu";
 
 interface SignalLogsScreenProps {
   logs: HandlerSignalLog[];
   onBack: () => void;
-  onSimulate: (kind: "qris_notif" | "qris_email" | "pocket_move" | "incoming") => Promise<void>;
+  onSimulate: (
+    kind: "qris_notif" | "qris_email" | "pocket_move" | "incoming"
+  ) => Promise<void>;
+  onDeleteLog: (logId: string, deleteLinkedEntry: boolean) => Promise<void>;
+  onClearAllLogs: () => Promise<void>;
 }
 
 function outcomeColor(outcome: HandlerSignalLog["outcome"]): string {
@@ -40,85 +60,246 @@ export function SignalLogsScreen({
   logs,
   onBack,
   onSimulate,
+  onDeleteLog,
+  onClearAllLogs,
 }: SignalLogsScreenProps) {
-  return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.topBar}>
-        <Pressable onPress={onBack} hitSlop={10}>
-          <Text style={styles.backText}>← Kembali</Text>
-        </Pressable>
-        <Text style={styles.title}>Log Sinyal & Transfer</Text>
-        <View style={{ width: 64 }} />
-      </View>
+  const [pendingDelete, setPendingDelete] = useState<HandlerSignalLog | null>(
+    null
+  );
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
-      <FlatList
-        data={logs}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.content}
-        ListHeaderComponent={
-          <View style={styles.simCard}>
-            <Text style={styles.simTitle}>Simulator Bank Jago (Uji Lokal)</Text>
-            <Text style={styles.simDesc}>
-              Uji parser notifikasi, penggabungan email non-timing, dan klasifikasi pindah kantong.
+  const handleConfirmDeleteOne = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    await onDeleteLog(target.id, Boolean(target.linkedEntryId));
+  };
+
+  const handleConfirmClearAll = async () => {
+    setConfirmClearAll(false);
+    await onClearAllLogs();
+  };
+
+  return (
+    <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
+      <M3Host style={styles.host}>
+        <Column modifiers={[fillMaxSize()]}>
+          <Row
+            modifiers={[fillMaxWidth(), padding(8, 8, 8, 8)]}
+            horizontalArrangement="spaceBetween"
+            verticalAlignment="center"
+          >
+            <TextButton onClick={onBack}>
+              <Text color={UANGMU_COLORS.ink} style={{ fontWeight: "600" }}>
+                ← Kembali
+              </Text>
+            </TextButton>
+            <Text
+              color={UANGMU_COLORS.ink}
+              style={{ typography: "titleMedium", fontWeight: "700" }}
+            >
+              Log Sinyal & Transfer
             </Text>
-            <View style={styles.simGrid}>
-              <Pressable
-                style={styles.simBtn}
-                onPress={() => void onSimulate("qris_notif")}
-              >
-                <Text style={styles.simBtnText}>QRIS Notif (25rb)</Text>
-              </Pressable>
-              <Pressable
-                style={styles.simBtn}
-                onPress={() => void onSimulate("qris_email")}
-              >
-                <Text style={styles.simBtnText}>QRIS Email (25rb)</Text>
-              </Pressable>
-              <Pressable
-                style={styles.simBtn}
-                onPress={() => void onSimulate("pocket_move")}
-              >
-                <Text style={styles.simBtnText}>Pindah Kantong</Text>
-              </Pressable>
-              <Pressable
-                style={styles.simBtn}
-                onPress={() => void onSimulate("incoming")}
-              >
-                <Text style={styles.simBtnText}>Uang Masuk</Text>
-              </Pressable>
-            </View>
-          </View>
-        }
-        renderItem={({ item }) => (
-          <View style={styles.logRow}>
-            <View style={styles.logHeader}>
+            <TextButton
+              enabled={logs.length > 0}
+              onClick={() => setConfirmClearAll(true)}
+            >
               <Text
-                style={[styles.outcome, { color: outcomeColor(item.outcome) }]}
+                color={
+                  logs.length > 0
+                    ? UANGMU_COLORS.eatingSavings
+                    : UANGMU_COLORS.inkSubtle
+                }
+                style={{ fontWeight: "600" }}
               >
-                {item.outcome.toUpperCase()}
+                Bersihkan
               </Text>
-              <Text style={styles.channel}>
-                {item.channel === "android_notification"
-                  ? "notif"
-                  : item.channel}{" "}
-                · {formatWibDateLabel(item.occurredAt.slice(0, 10))}{" "}
-                {formatWibTime(item.occurredAt)}
+            </TextButton>
+          </Row>
+
+          <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+
+          <Column
+            modifiers={[
+              fillMaxWidth(),
+              weight(1),
+              verticalScroll(),
+              padding(20, 16, 20, 32),
+            ]}
+          >
+            <Card
+              modifiers={[fillMaxWidth()]}
+              colors={{
+                containerColor: UANGMU_COLORS.surface,
+                contentColor: UANGMU_COLORS.ink,
+              }}
+            >
+              <Column modifiers={[fillMaxWidth(), paddingAll(16)]}>
+                <Text
+                  color={UANGMU_COLORS.ink}
+                  style={{ typography: "titleSmall", fontWeight: "700" }}
+                >
+                  Simulator Bank Jago (Uji Lokal)
+                </Text>
+                <Spacer modifiers={[height(4)]} />
+                <Text
+                  color={UANGMU_COLORS.inkMuted}
+                  style={{ typography: "bodySmall" }}
+                >
+                  Uji parser notifikasi, penggabungan email non-timing, dan klasifikasi pindah kantong.
+                </Text>
+                <Spacer modifiers={[height(12)]} />
+                <FlowRow horizontalArrangement={{ spacedBy: 8 }}>
+                  <OutlinedButton onClick={() => void onSimulate("qris_notif")}>
+                    <Text color={UANGMU_COLORS.ink}>QRIS Notif (25rb)</Text>
+                  </OutlinedButton>
+                  <OutlinedButton onClick={() => void onSimulate("qris_email")}>
+                    <Text color={UANGMU_COLORS.ink}>QRIS Email (25rb)</Text>
+                  </OutlinedButton>
+                  <OutlinedButton
+                    onClick={() => void onSimulate("pocket_move")}
+                  >
+                    <Text color={UANGMU_COLORS.ink}>Pindah Kantong</Text>
+                  </OutlinedButton>
+                  <OutlinedButton onClick={() => void onSimulate("incoming")}>
+                    <Text color={UANGMU_COLORS.ink}>Uang Masuk</Text>
+                  </OutlinedButton>
+                </FlowRow>
+              </Column>
+            </Card>
+
+            <Spacer modifiers={[height(16)]} />
+
+            {logs.length === 0 ? (
+              <Text
+                color={UANGMU_COLORS.inkMuted}
+                style={{
+                  typography: "bodyMedium",
+                  textAlign: "center",
+                }}
+              >
+                Belum ada sinyal yang masuk.
               </Text>
-            </View>
-            <Text style={styles.summary}>{item.rawSummary}</Text>
-            {item.amount !== null && (
-              <Text style={styles.amount}>
-                {formatIdr(item.amount)}
-                {item.merchant ? ` · ${item.merchant}` : ""}
-              </Text>
+            ) : (
+              logs.map((item) => (
+                <Column key={item.id} modifiers={[fillMaxWidth()]}>
+                  <Row
+                    modifiers={[fillMaxWidth(), padding(0, 12, 0, 12)]}
+                    horizontalArrangement="spaceBetween"
+                    verticalAlignment="center"
+                  >
+                    <Column modifiers={[weight(1)]}>
+                      <Row
+                        modifiers={[fillMaxWidth()]}
+                        horizontalArrangement="spaceBetween"
+                        verticalAlignment="center"
+                      >
+                        <Text
+                          color={outcomeColor(item.outcome)}
+                          style={{
+                            typography: "labelSmall",
+                            fontWeight: "800",
+                            letterSpacing: 0.4,
+                          }}
+                        >
+                          {item.outcome.toUpperCase()}
+                        </Text>
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall" }}
+                        >
+                          {`${item.channel === "android_notification" ? "notif" : item.channel} · ${formatWibDateLabel(item.occurredAt.slice(0, 10))} ${formatWibTime(item.occurredAt)}`}
+                        </Text>
+                      </Row>
+                      <Spacer modifiers={[height(3)]} />
+                      <Text
+                        color={UANGMU_COLORS.ink}
+                        style={{ typography: "bodyMedium", fontWeight: "600" }}
+                      >
+                        {item.rawSummary}
+                      </Text>
+                      {item.amount !== null && (
+                        <Text
+                          color={UANGMU_COLORS.inkMuted}
+                          style={{ typography: "bodySmall" }}
+                        >
+                          {`${formatIdr(item.amount)}${item.merchant ? ` · ${item.merchant}` : ""}`}
+                        </Text>
+                      )}
+                      {item.reason && (
+                        <Text
+                          color={UANGMU_COLORS.inkSubtle}
+                          style={{ typography: "labelSmall" }}
+                        >
+                          {item.reason}
+                        </Text>
+                      )}
+                    </Column>
+
+                    <TextButton onClick={() => setPendingDelete(item)}>
+                      <Text
+                        color={UANGMU_COLORS.eatingSavings}
+                        style={{ fontWeight: "600" }}
+                      >
+                        Hapus
+                      </Text>
+                    </TextButton>
+                  </Row>
+                  <HorizontalDivider color={UANGMU_COLORS.border} thickness={1} />
+                </Column>
+              ))
             )}
-            {item.reason && <Text style={styles.reason}>{item.reason}</Text>}
-          </View>
+          </Column>
+        </Column>
+
+        {pendingDelete && (
+          <AlertDialog onDismissRequest={() => setPendingDelete(null)}>
+            <AlertDialog.Title>
+              <Text>Hapus log sinyal?</Text>
+            </AlertDialog.Title>
+            <AlertDialog.Text>
+              <Text>
+                {pendingDelete.linkedEntryId
+                  ? "Log ini terhubung ke sebuah pengeluaran. Pengeluaran terkait juga akan dihapus dari daftar belanja dan hitungan harian."
+                  : `Log "${pendingDelete.rawSummary}" akan dihapus dari riwayat handler.`}
+              </Text>
+            </AlertDialog.Text>
+            <AlertDialog.DismissButton>
+              <TextButton onClick={() => setPendingDelete(null)}>
+                <Text>Batal</Text>
+              </TextButton>
+            </AlertDialog.DismissButton>
+            <AlertDialog.ConfirmButton>
+              <TextButton onClick={() => void handleConfirmDeleteOne()}>
+                <Text color={UANGMU_COLORS.eatingSavings}>Hapus</Text>
+              </TextButton>
+            </AlertDialog.ConfirmButton>
+          </AlertDialog>
         )}
-        ListEmptyComponent={
-          <Text style={styles.emptyText}>Belum ada sinyal yang masuk.</Text>
-        }
-      />
+
+        {confirmClearAll && (
+          <AlertDialog onDismissRequest={() => setConfirmClearAll(false)}>
+            <AlertDialog.Title>
+              <Text>Bersihkan semua log?</Text>
+            </AlertDialog.Title>
+            <AlertDialog.Text>
+              <Text>
+                Semua riwayat log sinyal akan dihapus. Entri pengeluaran aktif di halaman utama tidak akan terhapus.
+              </Text>
+            </AlertDialog.Text>
+            <AlertDialog.DismissButton>
+              <TextButton onClick={() => setConfirmClearAll(false)}>
+                <Text>Batal</Text>
+              </TextButton>
+            </AlertDialog.DismissButton>
+            <AlertDialog.ConfirmButton>
+              <TextButton onClick={() => void handleConfirmClearAll()}>
+                <Text color={UANGMU_COLORS.eatingSavings}>Bersihkan</Text>
+              </TextButton>
+            </AlertDialog.ConfirmButton>
+          </AlertDialog>
+        )}
+      </M3Host>
     </SafeAreaView>
   );
 }
@@ -128,104 +309,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: UANGMU_COLORS.background,
   },
-  topBar: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingVertical: UANGMU_SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: UANGMU_COLORS.border,
-  },
-  backText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  content: {
-    paddingHorizontal: UANGMU_SPACING.xl,
-    paddingVertical: UANGMU_SPACING.lg,
-    paddingBottom: UANGMU_SPACING.xxl,
-  },
-  simCard: {
-    backgroundColor: UANGMU_COLORS.surface,
-    borderRadius: UANGMU_RADIUS.lg,
-    padding: UANGMU_SPACING.lg,
-    marginBottom: UANGMU_SPACING.lg,
-  },
-  simTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: UANGMU_COLORS.ink,
-  },
-  simDesc: {
-    fontSize: 12,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 4,
-    marginBottom: UANGMU_SPACING.md,
-  },
-  simGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  simBtn: {
-    borderWidth: 1,
-    borderColor: UANGMU_COLORS.borderStrong,
-    borderRadius: UANGMU_RADIUS.sm,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: UANGMU_COLORS.background,
-  },
-  simBtnText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-  },
-  logRow: {
-    paddingVertical: UANGMU_SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: UANGMU_COLORS.border,
-  },
-  logHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  outcome: {
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.4,
-  },
-  channel: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkSubtle,
-  },
-  summary: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: UANGMU_COLORS.ink,
-    marginTop: 4,
-  },
-  amount: {
-    fontSize: 12,
-    color: UANGMU_COLORS.inkMuted,
-    marginTop: 2,
-  },
-  reason: {
-    fontSize: 11,
-    color: UANGMU_COLORS.inkSubtle,
-    marginTop: 3,
-  },
-  emptyText: {
-    fontSize: 13,
-    color: UANGMU_COLORS.inkMuted,
-    textAlign: "center",
-    marginTop: UANGMU_SPACING.xl,
+  host: {
+    flex: 1,
   },
 });
