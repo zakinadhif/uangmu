@@ -1,5 +1,6 @@
 package app.uangmu.android
 
+import app.uangmu.android.data.PairedInboxState
 import app.uangmu.android.domain.BankJagoHandler
 import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.EntryEvidence
@@ -424,5 +425,47 @@ class DomainTests {
                 RawNotificationInput("1", "com.example", "T", "B", postedAt = "2026-10-30T00:00:00.000Z")
             )
         )
+    }
+
+    @Test
+    fun buildsGmailFilterXmlAndDetectsFilterDrift() {
+        val xml = GmailForwardingHelper.buildGmailFilterXml(
+            senderAddresses = listOf("NoReply@Jago.com", "bca@bca.co.id", "noreply@jago.com"),
+            forwardTo = "receipts+a&b@finci.web.id",
+            updatedAt = "2026-10-30T00:00:00.000Z"
+        )
+        assertTrue(xml.contains("""xmlns:apps="http://schemas.google.com/apps/2006""""))
+        assertTrue(xml.contains("""<apps:property name="from" value="noreply@jago.com OR bca@bca.co.id"/>"""))
+        assertTrue(xml.contains("""<apps:property name="forwardTo" value="receipts+a&amp;b@finci.web.id"/>"""))
+        assertTrue(xml.contains("""<apps:property name="shouldNeverSpam" value="true"/>"""))
+
+        val base = PairedInboxState(
+            workerBaseUrl = "https://finci.web.id",
+            inboxId = "id-1",
+            aliasEmail = "receipts+abcd@finci.web.id",
+            lastSyncIso = null,
+            gmailFilterQuery = "from:(noreply@jago.com)",
+            gmailFilterSenders = listOf("noreply@jago.com"),
+            ackedGmailFilterSignature = null,
+            lastVerificationCode = null,
+            hasToken = true,
+            relayEnabled = true
+        )
+        assertFalse(base.isGmailFilterOutdated)
+
+        val acked = base.copy(ackedGmailFilterSignature = base.currentGmailFilterSignature)
+        assertFalse(acked.isGmailFilterOutdated)
+
+        val sendersChanged = acked.copy(
+            gmailFilterQuery = "from:(noreply@jago.com OR bca@bca.co.id)",
+            gmailFilterSenders = listOf("noreply@jago.com", "bca@bca.co.id")
+        )
+        assertTrue(sendersChanged.isGmailFilterOutdated)
+
+        val aliasChanged = acked.copy(aliasEmail = "receipts+efgh@finci.web.id")
+        assertTrue(aliasChanged.isGmailFilterOutdated)
+
+        val paused = sendersChanged.copy(relayEnabled = false)
+        assertFalse(paused.isGmailFilterOutdated)
     }
 }

@@ -277,6 +277,10 @@ private fun UangmuApp() {
                 onOpenNotificationSettings = ::openNotificationSettings,
                 onToggleEmailRelay = ::toggleEmailRelay,
                 onUnpairEmailRelay = ::unpairEmailRelay,
+                onAckGmailFilter = { sig ->
+                    repo.workerClient.markGmailFilterAcked(sig)
+                    relayStateVersion++
+                },
                 onPairWorker = { url -> pairInbox(url) },
                 onSyncEmails = { syncEmails(showToast = true) }
             )

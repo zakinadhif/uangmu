@@ -107,12 +107,68 @@ object GmailForwardingHelper {
         return parts.joinToString(" ")
     }
 
-    fun buildGmailFilterSearchQuery(senderAddresses: List<String>): String {
-        val normalized = senderAddresses
+    private fun escapeXmlAttribute(value: String): String =
+        value
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+    fun normalizeGmailFilterSenders(senderAddresses: List<String>): List<String> =
+        senderAddresses
             .flatMap { it.split(Regex("[\\s,;]+")) }
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotEmpty() && it != "or" }
             .distinct()
-        return if (normalized.isEmpty()) "" else "from:(${normalized.joinToString(" OR ")})"
+
+    fun buildGmailFilterFromValue(senderAddresses: List<String>): String =
+        normalizeGmailFilterSenders(senderAddresses).joinToString(" OR ")
+
+    fun buildGmailFilterSearchQuery(senderAddresses: List<String>): String {
+        val fromValue = buildGmailFilterFromValue(senderAddresses)
+        return if (fromValue.isEmpty()) "" else "from:($fromValue)"
+    }
+
+    fun buildGmailFilterXml(
+        senderAddresses: List<String>,
+        forwardTo: String,
+        shouldNeverSpam: Boolean = true,
+        shouldAlwaysMarkAsImportant: Boolean = false,
+        updatedAt: String = IdrAndWib.nowIsoUtc()
+    ): String {
+        val fromValue = buildGmailFilterFromValue(senderAddresses)
+        require(fromValue.isNotEmpty()) {
+            "Tidak dapat membuat XML filter Gmail: minimal satu alamat pengirim diperlukan."
+        }
+        val normalizedForwardTo = forwardTo.trim().lowercase(Locale.US)
+        require(normalizedForwardTo.isNotEmpty()) {
+            "Tidak dapat membuat XML filter Gmail: alamat forwardTo wajib diisi."
+        }
+
+        val properties = buildList {
+            add("""    <apps:property name="from" value="${escapeXmlAttribute(fromValue)}"/>""")
+            add("""    <apps:property name="forwardTo" value="${escapeXmlAttribute(normalizedForwardTo)}"/>""")
+            if (shouldNeverSpam) {
+                add("""    <apps:property name="shouldNeverSpam" value="true"/>""")
+            }
+            if (shouldAlwaysMarkAsImportant) {
+                add("""    <apps:property name="shouldAlwaysMarkAsImportant" value="true"/>""")
+            }
+        }
+
+        return buildString {
+            appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+            appendLine("""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:apps="http://schemas.google.com/apps/2006">""")
+            appendLine("  <title>Uangmu Receipt Auto-Forwarding Filter</title>")
+            appendLine("  <updated>${escapeXmlAttribute(updatedAt)}</updated>")
+            appendLine("  <entry>")
+            appendLine("""    <category term="filter"></category>""")
+            appendLine("    <title>Uangmu Receipt Auto-Forwarding</title>")
+            appendLine("    <content></content>")
+            properties.forEach { appendLine(it) }
+            appendLine("  </entry>")
+            appendLine("</feed>")
+        }
     }
 }

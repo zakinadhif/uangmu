@@ -18,11 +18,26 @@ data class PairedInboxState(
     val aliasEmail: String?,
     val lastSyncIso: String?,
     val gmailFilterQuery: String?,
+    val gmailFilterSenders: List<String> = emptyList(),
+    val ackedGmailFilterSignature: String? = null,
     val lastVerificationCode: String?,
     val hasToken: Boolean,
     val relayEnabled: Boolean
 ) {
     val isRelayActive: Boolean get() = relayEnabled && hasToken
+
+    val currentGmailFilterSignature: String?
+        get() = if (!aliasEmail.isNullOrBlank() && !gmailFilterQuery.isNullOrBlank()) {
+            "$aliasEmail|$gmailFilterQuery"
+        } else {
+            null
+        }
+
+    val isGmailFilterOutdated: Boolean
+        get() = isRelayActive &&
+            currentGmailFilterSignature != null &&
+            ackedGmailFilterSignature != null &&
+            ackedGmailFilterSignature != currentGmailFilterSignature
 }
 
 data class PullEmailsResult(
@@ -53,15 +68,23 @@ class WorkerApiClient(context: Context) {
             .remove(KEY_ALIAS_EMAIL)
             .remove(KEY_LAST_SYNC)
             .remove(KEY_VERIF_CODE)
+            .remove(KEY_ACKED_GMAIL_FILTER)
             .putBoolean(KEY_RELAY_ENABLED, false)
             .apply()
+    }
+
+    fun markGmailFilterAcked(signature: String) {
+        if (signature.isNotBlank()) {
+            prefs.edit().putString(KEY_ACKED_GMAIL_FILTER, signature).apply()
+        }
     }
 
     fun loadState(enabledEmailSenders: List<String> = HandlerRegistry.allEmailSenders()): PairedInboxState {
         val baseUrl = prefs.getString(KEY_BASE_URL, DEFAULT_WORKER_URL) ?: DEFAULT_WORKER_URL
         val token = prefs.getString(KEY_TOKEN, null)
+        val normalizedSenders = GmailForwardingHelper.normalizeGmailFilterSenders(enabledEmailSenders)
         val filterQuery = GmailForwardingHelper
-            .buildGmailFilterSearchQuery(enabledEmailSenders)
+            .buildGmailFilterSearchQuery(normalizedSenders)
             .takeIf { it.isNotBlank() }
         return PairedInboxState(
             workerBaseUrl = baseUrl,
@@ -69,6 +92,8 @@ class WorkerApiClient(context: Context) {
             aliasEmail = prefs.getString(KEY_ALIAS_EMAIL, null),
             lastSyncIso = prefs.getString(KEY_LAST_SYNC, null),
             gmailFilterQuery = filterQuery,
+            gmailFilterSenders = normalizedSenders,
+            ackedGmailFilterSignature = prefs.getString(KEY_ACKED_GMAIL_FILTER, null),
             lastVerificationCode = prefs.getString(KEY_VERIF_CODE, null),
             hasToken = !token.isNullOrBlank(),
             relayEnabled = isRelayEnabled()
@@ -223,5 +248,6 @@ class WorkerApiClient(context: Context) {
         private const val KEY_LAST_SYNC = "last_sync_iso"
         private const val KEY_VERIF_CODE = "gmail_verif_code"
         private const val KEY_RELAY_ENABLED = "email_relay_enabled"
+        private const val KEY_ACKED_GMAIL_FILTER = "acked_gmail_filter_sig"
     }
 }

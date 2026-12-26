@@ -3,7 +3,9 @@ package app.uangmu.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,10 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.uangmu.android.data.PairedInboxState
 import app.uangmu.android.domain.CycleConfig
+import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.ui.theme.UangmuColors
+import java.io.File
 import kotlin.math.min
 
 private val CHIP_BG_HEALTHY = Color(0xFFE8F8F0)
@@ -81,6 +85,7 @@ fun SettingsScreen(
     onOpenNotificationSettings: () -> Unit,
     onToggleEmailRelay: (Boolean) -> Unit,
     onUnpairEmailRelay: () -> Unit,
+    onAckGmailFilter: (signature: String) -> Unit,
     onPairWorker: (workerUrl: String) -> Unit,
     onSyncEmails: () -> Unit
 ) {
@@ -102,6 +107,35 @@ fun SettingsScreen(
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(context, "$label disalin", Toast.LENGTH_SHORT).show()
+    }
+
+    fun exportGmailFilterXml(senders: List<String>, forwardTo: String): Boolean {
+        return try {
+            val xml = GmailForwardingHelper.buildGmailFilterXml(
+                senderAddresses = senders,
+                forwardTo = forwardTo
+            )
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(exportDir, "uangmu-gmail-filter.xml")
+            file.writeText(xml, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/xml"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Uangmu Gmail Filter XML")
+                clipData = ClipData.newRawUri("uangmu-gmail-filter.xml", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Ekspor XML Filter Gmail"))
+            true
+        } catch (e: Exception) {
+            Toast.makeText(context, e.message ?: "Gagal mengekspor XML", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
     Scaffold(
@@ -411,6 +445,15 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 if (!pairedInbox.gmailFilterQuery.isNullOrBlank()) {
+                                    if (pairedInbox.isGmailFilterOutdated) {
+                                        Spacer(Modifier.height(2.dp))
+                                        StatusChip(
+                                            text = "Filter Gmail berubah — salin ulang",
+                                            textColor = UangmuColors.Smoothing,
+                                            bgColor = CHIP_BG_WARNING
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                    }
                                     Text(
                                         text = "Filter Gmail: ${pairedInbox.gmailFilterQuery}",
                                         fontFamily = FontFamily.Monospace,
@@ -418,6 +461,7 @@ fun SettingsScreen(
                                         color = UangmuColors.InkMuted,
                                         modifier = Modifier.clickable {
                                             copyText("Filter Gmail", pairedInbox.gmailFilterQuery)
+                                            pairedInbox.currentGmailFilterSignature?.let(onAckGmailFilter)
                                         }
                                     )
                                 } else {
@@ -438,6 +482,23 @@ fun SettingsScreen(
                                             copyText("Kode verifikasi", pairedInbox.lastVerificationCode)
                                         }
                                     )
+                                }
+                                if (!pairedInbox.gmailFilterQuery.isNullOrBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            val exported = exportGmailFilterXml(
+                                                senders = pairedInbox.gmailFilterSenders,
+                                                forwardTo = pairedInbox.aliasEmail
+                                            )
+                                            if (exported) {
+                                                pairedInbox.currentGmailFilterSignature?.let(onAckGmailFilter)
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Ekspor XML Filter Gmail (.xml)")
+                                    }
                                 }
                             }
                         }
