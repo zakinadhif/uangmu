@@ -45,7 +45,7 @@ Manual expense trackers fail because bookkeeping becomes a chore people abandon.
 | Verb | How It Works |
 | :--- | :--- |
 | **Gauge** | Anchored to a payday-to-payday cycle (WIB), with a ring-fenced **Target Tabungan** (`Dana Belanja = Total Dana Siklus − Target Tabungan`). The minimal black-on-white Home screen counts down **Aman hari ini** toward `Rp 0`, backed by a Home Screen Runway Widget and a manual `+` fallback for cash. |
-| **Calibrate** | A modular Bank Jago handler (EN/ID) captures on-device Android notifications and forwarded email receipts (`receipts+<id>@finci.web.id`). Multi-channel evidences merge 1-to-1 by attribute fingerprint (exact reference ID when present, otherwise handler, direction, amount, and normalized merchant—never same-channel). Pocket-to-pocket and incoming transfers are logged silently behind the scenes without inflating spending. Every entry supports raw proof inspection, dispute, edit, unmerge, or delete. |
+| **Calibrate** | A modular Bank Jago handler (EN/ID) captures on-device Android notifications and forwarded email receipts relayed by a dumb Cloudflare Email Worker (`receipts+<id>@finci.web.id`). All parsing (notifications, emails, and Gmail verification) runs on-device. Multi-channel evidences merge 1-to-1 by attribute fingerprint (exact reference ID when present, otherwise handler, direction, amount, and normalized merchant—never same-channel). Pocket-to-pocket and incoming transfers are logged silently behind the scenes without inflating spending. Every entry supports raw proof inspection, dispute, edit, unmerge, or delete. |
 | **Adjust** | Every spend automatically recalculates your **Besok → Gajian** daily pace relative to baseline—like calm GPS rerouting—with an optional post-purchase reality-check notification. |
 
 ---
@@ -68,9 +68,9 @@ Uangmu keeps the interface monochrome and reserves bright color strictly for run
 ```mermaid
 flowchart LR
     N["Bank Jago Notification"] --> NLS["UangmuNotificationListenerService"]
-    E["Forwarded Receipt Email"] --> W["Cloudflare Email Worker + D1"]
-    W --> ESW["EmailSyncWorker (15m)"]
-    NLS --> H["BankJagoHandler"]
+    E["Forwarded Receipt Email"] --> W["Dumb Email Relay (CF Worker + D1)"]
+    W -->|"pull & DELETE ack"| ESW["EmailSyncWorker (15m)"]
+    NLS --> H["On-Device Handlers (BankJagoHandler)"]
     ESW --> H
     H --> R["Reconciler (1-to-1 fingerprint)"]
     R --> DB["SQLite (uangmu_native.db)"]
@@ -84,9 +84,8 @@ flowchart LR
 
 | Path | Description |
 | :--- | :--- |
-| [`apps/android`](apps/android) | Native Kotlin Android app (Jetpack Compose Material 3, SQLite, `WorkManager`, `NotificationListenerService`, AppWidget). |
-| [`apps/worker`](apps/worker) | Slim Cloudflare Email Routing Worker + D1 (`postal-mime` parsing and bearer-token inbox sync). |
-| [`packages/shared`](packages/shared) | Shared TypeScript domain logic, Bank Jago parser, and tests. |
+| [`apps/android`](apps/android) | Native Kotlin Android app (Compose M3, SQLite, `WorkManager`, `NotificationListenerService`, AppWidget, and all email/notification parsing). |
+| [`apps/worker`](apps/worker) | Dumb Cloudflare Email Routing relay + D1 (`postal-mime` MIME unpack, bearer-token pull queue, and purge-on-ack `DELETE`). |
 | [`docs/PROJECT_ABSTRACT.md`](docs/PROJECT_ABSTRACT.md) | Problem statement, behavioral grounding, and design rationale. |
 
 ---
@@ -99,7 +98,7 @@ flowchart LR
 # Install workspace dependencies
 pnpm install
 
-# Run typecheck and tests (shared, worker, Android JVM)
+# Run typecheck and tests (worker, Android JVM)
 pnpm typecheck
 pnpm test
 

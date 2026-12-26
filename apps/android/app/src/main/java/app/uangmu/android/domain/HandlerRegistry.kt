@@ -6,6 +6,9 @@ object HandlerRegistry {
     fun findById(id: String): SpendHandler? =
         handlers.firstOrNull { it.id == id }
 
+    fun findForEmail(email: RawEmailInput): SpendHandler? =
+        handlers.firstOrNull { it.matchesEmail(email) }
+
     fun findForNotification(notif: RawNotificationInput): SpendHandler? =
         handlers.firstOrNull { it.matchesNotification(notif) }
 

@@ -9,14 +9,17 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import app.uangmu.android.domain.BankJagoHandler
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ParsedSignal
+import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
@@ -92,9 +95,18 @@ class IngestionRepository(private val context: Context) {
         val pulled = workerClient.pullInboxEmails() ?: return 0
         val now = IdrAndWib.nowIsoUtc()
         var processed = 0
-        for (item in pulled.emails) {
+        val ackIds = mutableListOf<String>()
+
+        for (email in pulled.emails) {
+            ackIds.add(email.id)
+            if (db.hasProcessedEmail(email.messageId)) {
+                continue
+            }
             processed++
-            if (item.isGmailVerification) {
+
+            val verification = GmailForwardingHelper.extractGmailForwardingVerification(email)
+            if (verification != null) {
+                verification.confirmationCode?.let { workerClient.saveVerificationCode(it) }
                 db.insertSignalLog(
                     HandlerSignalLog(
                         id = UUID.randomUUID().toString(),
@@ -103,37 +115,98 @@ class IngestionRepository(private val context: Context) {
                         outcome = "ignored",
                         amount = null,
                         merchant = null,
-                        reason = item.parseError ?: "Verifikasi penerusan Gmail diterima",
-                        rawSummary = item.subject ?: "Gmail Forwarding Verification",
-                        rawPayload = """{"verificationCode":"${item.verificationCode.orEmpty()}"}""",
+                        reason = GmailForwardingHelper.formatGmailForwardingStatusMessage(verification),
+                        rawSummary = email.subject ?: "Gmail Forwarding Verification",
+                        rawPayload = """{"verificationCode":"${verification.confirmationCode.orEmpty()}"}""",
                         linkedEntryId = null,
-                        occurredAt = item.receivedAt,
+                        occurredAt = email.receivedAt.ifBlank { now },
                         createdAt = now
                     )
                 )
-            } else if (item.parsedSignal != null) {
-                if (db.isHandlerEnabled(item.parsedSignal.handlerId)) {
-                    persistParsedSignal(item.parsedSignal)
-                }
             } else {
-                db.insertSignalLog(
-                    HandlerSignalLog(
-                        id = UUID.randomUUID().toString(),
-                        handlerId = "bank-jago",
-                        channel = EvidenceChannel.EMAIL,
-                        outcome = if (item.parseStatus == "ignored") "ignored" else "unparsed",
-                        amount = null,
-                        merchant = null,
-                        reason = item.parseError ?: "Email belum dikenali",
-                        rawSummary = item.subject ?: item.fromAddress,
-                        rawPayload = """{"from":"${item.fromAddress}","subject":"${item.subject.orEmpty()}"}""",
-                        linkedEntryId = null,
-                        occurredAt = item.receivedAt,
-                        createdAt = now
+                val handler = HandlerRegistry.findForEmail(email)
+                if (handler == null) {
+                    db.insertSignalLog(
+                        HandlerSignalLog(
+                            id = UUID.randomUUID().toString(),
+                            handlerId = "unknown",
+                            channel = EvidenceChannel.EMAIL,
+                            outcome = "unparsed",
+                            amount = null,
+                            merchant = null,
+                            reason = """Belum ada handler untuk pengirim "${email.fromAddress.ifBlank { "unknown" }}"""",
+                            rawSummary = email.subject ?: email.fromAddress,
+                            rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                            linkedEntryId = null,
+                            occurredAt = email.receivedAt.ifBlank { now },
+                            createdAt = now
+                        )
                     )
-                )
+                } else if (!db.isHandlerEnabled(handler.id)) {
+                    db.insertSignalLog(
+                        HandlerSignalLog(
+                            id = UUID.randomUUID().toString(),
+                            handlerId = handler.id,
+                            channel = EvidenceChannel.EMAIL,
+                            outcome = "ignored",
+                            amount = null,
+                            merchant = null,
+                            reason = "Handler ${handler.name} sedang nonaktif",
+                            rawSummary = email.subject ?: email.fromAddress,
+                            rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                            linkedEntryId = null,
+                            occurredAt = email.receivedAt.ifBlank { now },
+                            createdAt = now
+                        )
+                    )
+                } else {
+                    when (val result = handler.parseEmail(email)) {
+                        is HandlerParseResult.Parsed -> persistParsedSignal(result.signal)
+                        is HandlerParseResult.Ignored -> db.insertSignalLog(
+                            HandlerSignalLog(
+                                id = UUID.randomUUID().toString(),
+                                handlerId = handler.id,
+                                channel = EvidenceChannel.EMAIL,
+                                outcome = "ignored",
+                                amount = null,
+                                merchant = null,
+                                reason = result.reason,
+                                rawSummary = email.subject ?: email.fromAddress,
+                                rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                                linkedEntryId = null,
+                                occurredAt = email.receivedAt.ifBlank { now },
+                                createdAt = now
+                            )
+                        )
+                        is HandlerParseResult.Unparsed -> db.insertSignalLog(
+                            HandlerSignalLog(
+                                id = UUID.randomUUID().toString(),
+                                handlerId = handler.id,
+                                channel = EvidenceChannel.EMAIL,
+                                outcome = "unparsed",
+                                amount = null,
+                                merchant = null,
+                                reason = result.reason,
+                                rawSummary = email.subject ?: email.fromAddress,
+                                rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                                linkedEntryId = null,
+                                occurredAt = email.receivedAt.ifBlank { now },
+                                createdAt = now
+                            )
+                        )
+                    }
+                }
             }
+            db.markEmailProcessed(email.messageId, now)
         }
+
+        val cursor = pulled.emails.lastOrNull()?.receivedAt?.takeIf { it.isNotBlank() } ?: pulled.serverTime
+        workerClient.markSyncCursor(cursor)
+
+        if (ackIds.isNotEmpty()) {
+            runCatching { workerClient.ackInboxEmails(ackIds) }
+        }
+
         UangmuRunwayWidget.refreshAll(context)
         return processed
     }
@@ -321,19 +394,32 @@ class IngestionRepository(private val context: Context) {
                     postedAt = now
                 )
             )
-            "qris_email" -> persistParsedSignal(
-                ParsedSignal(
-                    handlerId = "bank-jago",
-                    channel = EvidenceChannel.EMAIL,
-                    amount = 25000L,
-                    direction = TransactionDirection.OUT,
-                    kind = TransactionKind.EXPENSE,
-                    merchant = "KOPI KENANGAN RUKO",
-                    occurredAt = now,
-                    rawSummary = "Email struk · KOPI KENANGAN RUKO",
-                    rawPayload = """{"from":"noreply@jago.com","amount":25000,"to":"KOPI KENANGAN RUKO"}"""
+            "qris_email" -> {
+                val simEmail = RawEmailInput(
+                    id = UUID.randomUUID().toString(),
+                    messageId = "<sim-${UUID.randomUUID()}@jago.local>",
+                    fromAddress = "noreply@jago.com",
+                    toAddress = "receipts@finci.web.id",
+                    subject = "You have made a payment to KOPI KENANGAN RUKO",
+                    emailDate = now,
+                    htmlBody = """
+                        <html><body>
+                        <p>Hello JOHN DOE,</p>
+                        <table>
+                          <tr><td><p class="transfer-table-title">From</p></td><td><p class="transfer-table-content">500000000001</p></td></tr>
+                          <tr><td><p class="transfer-table-title">To</p></td><td><p class="transfer-table-content">KOPI KENANGAN RUKO</p></td></tr>
+                          <tr><td><p class="transfer-table-title">Amount</p></td><td><p class="transfer-table-content">Rp 25.000</p></td></tr>
+                          <tr><td><p class="transfer-table-title">Transaction Status</p></td><td><p class="transfer-table-content">Successful</p></td></tr>
+                        </table>
+                        </body></html>
+                    """.trimIndent(),
+                    receivedAt = now
                 )
-            )
+                val parsed = BankJagoHandler.parseEmail(simEmail)
+                if (parsed is HandlerParseResult.Parsed) {
+                    persistParsedSignal(parsed.signal)
+                }
+            }
             "pocket_move" -> ingestNotification(
                 RawNotificationInput(
                     id = UUID.randomUUID().toString(),

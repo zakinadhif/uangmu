@@ -168,15 +168,9 @@ importers:
 
   apps/worker:
     dependencies:
-      '@uangmu/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
       postal-mime:
         specifier: ^4.1.4
         version: 4.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261019.1
@@ -190,22 +184,6 @@ importers:
       wrangler:
         specifier: latest
         version: 4.177.0(@types/node@22.20.8)
-
-  packages/shared:
-    dependencies:
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.8
-      postal-mime:
-        specifier: ^4.1.4
-        version: 4.3.0
-      typescript:
-        specifier: ~6.0.3
-        version: 6.0.3
 
 packages:
 
@@ -752,9 +730,6 @@ packages:
   zod@4.6.6:
     resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
 
-  zod@4.6.7:
-    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
-
 snapshots:
 
   '@cloudflare/kv-asset-handler@0.5.1': {}
@@ -1189,5 +1164,3 @@ snapshots:
       youch-core: 0.3.3
 
   zod@4.6.6: {}
-
-  zod@4.6.7: {}

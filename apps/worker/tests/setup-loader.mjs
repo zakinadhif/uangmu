@@ -3,12 +3,6 @@ import path from "node:path";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const workerRootDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  ".."
-);
-const workspaceRootDir = path.resolve(workerRootDir, "..", "..");
-
 function resolveCandidateFile(basePath) {
   const candidates = [
     basePath,
@@ -27,19 +21,6 @@ function resolveCandidateFile(basePath) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "@uangmu/shared") {
-      const resolved = resolveCandidateFile(
-        path.join(workspaceRootDir, "packages", "shared", "src", "index.ts")
-      );
-      if (resolved) return { url: resolved, shortCircuit: true };
-    }
-    if (specifier.startsWith("@uangmu/shared/")) {
-      const sub = specifier.slice("@uangmu/shared/".length);
-      const resolved = resolveCandidateFile(
-        path.join(workspaceRootDir, "packages", "shared", "src", sub)
-      );
-      if (resolved) return { url: resolved, shortCircuit: true };
-    }
     if (
       (specifier.startsWith("./") || specifier.startsWith("../")) &&
       context.parentURL?.startsWith("file:")

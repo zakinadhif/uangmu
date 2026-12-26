@@ -1,11 +1,4 @@
 import PostalMime from "postal-mime";
-import {
-  extractGmailForwardingVerification,
-  findHandlerForEmail,
-  formatGmailForwardingStatusMessage,
-  type ParsedSignal,
-  type RawEmailInput,
-} from "@uangmu/shared";
 
 export interface InboxRecord {
   id: string;
@@ -29,13 +22,6 @@ export interface InboxEmailRow {
   html_body: string | null;
   raw_eml: string;
   received_at: string;
-  is_gmail_verification: number;
-  verification_code: string | null;
-  verification_url: string | null;
-  parsed_handler_id: string | null;
-  parsed_signal_json: string | null;
-  parse_status: string;
-  parse_error: string | null;
 }
 
 export interface IngestEmailForInboxInput {
@@ -48,7 +34,6 @@ export interface IngestEmailForInboxInput {
 export interface IngestEmailForInboxResult {
   deduplicated: boolean;
   email: InboxEmailRow;
-  parsedSignal: ParsedSignal | null;
 }
 
 export async function sha256Hex(input: string | Uint8Array): Promise<string> {
@@ -146,15 +131,7 @@ export async function ingestEmailForInbox(
     .first<InboxEmailRow>();
 
   if (existing) {
-    let parsedSignal: ParsedSignal | null = null;
-    if (existing.parsed_signal_json) {
-      try {
-        parsedSignal = JSON.parse(existing.parsed_signal_json) as ParsedSignal;
-      } catch {
-        parsedSignal = null;
-      }
-    }
-    return { deduplicated: true, email: existing, parsedSignal };
+    return { deduplicated: true, email: existing };
   }
 
   const fromAddress = (
@@ -177,63 +154,6 @@ export async function ingestEmailForInbox(
   const receivedAt = new Date().toISOString();
   const id = crypto.randomUUID();
 
-  const verification = extractGmailForwardingVerification({
-    fromAddress,
-    envelopeFrom: input.envelopeFrom,
-    toAddress,
-    subject,
-    textBody,
-    htmlBody,
-  });
-
-  let isGmailVerification = 0;
-  let verificationCode: string | null = null;
-  let verificationUrl: string | null = null;
-  let parsedHandlerId: string | null = null;
-  let parsedSignal: ParsedSignal | null = null;
-  let parseStatus = "unparsed";
-  let parseError: string | null = null;
-
-  if (verification) {
-    isGmailVerification = 1;
-    verificationCode = verification.confirmationCode;
-    verificationUrl = verification.confirmationUrl;
-    parsedHandlerId = "gmail_forwarding";
-    parseStatus = "ignored";
-    parseError = formatGmailForwardingStatusMessage(verification);
-  } else {
-    const emailInput: RawEmailInput = {
-      id,
-      messageId,
-      fromAddress,
-      fromName,
-      toAddress,
-      subject,
-      emailDate,
-      textBody,
-      htmlBody,
-      receivedAt,
-    };
-    const handler = findHandlerForEmail(emailInput);
-    if (!handler) {
-      parseStatus = "unparsed";
-      parseError = `Belum ada handler untuk pengirim "${fromAddress || "unknown"}"`;
-    } else {
-      parsedHandlerId = handler.id;
-      const outcome = handler.parseEmail(emailInput);
-      if (outcome.status === "parsed") {
-        parseStatus = "parsed";
-        parsedSignal = outcome.signal;
-      } else if (outcome.status === "ignored") {
-        parseStatus = "ignored";
-        parseError = outcome.reason;
-      } else {
-        parseStatus = "unparsed";
-        parseError = outcome.reason;
-      }
-    }
-  }
-
   await db
     .prepare(
       `INSERT INTO "inbox_emails" (
@@ -248,15 +168,8 @@ export async function ingestEmailForInbox(
         "text_body",
         "html_body",
         "raw_eml",
-        "received_at",
-        "is_gmail_verification",
-        "verification_code",
-        "verification_url",
-        "parsed_handler_id",
-        "parsed_signal_json",
-        "parse_status",
-        "parse_error"
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        "received_at"
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       id,
@@ -270,14 +183,7 @@ export async function ingestEmailForInbox(
       textBody,
       htmlBody,
       rawEml,
-      receivedAt,
-      isGmailVerification,
-      verificationCode,
-      verificationUrl,
-      parsedHandlerId,
-      parsedSignal ? JSON.stringify(parsedSignal) : null,
-      parseStatus,
-      parseError
+      receivedAt
     )
     .run();
 
@@ -289,6 +195,5 @@ export async function ingestEmailForInbox(
   return {
     deduplicated: false,
     email: stored!,
-    parsedSignal,
   };
 }

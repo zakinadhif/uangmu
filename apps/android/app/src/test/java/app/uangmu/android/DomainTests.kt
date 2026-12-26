@@ -5,10 +5,12 @@ import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ParsedSignal
+import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
@@ -209,5 +211,170 @@ class DomainTests {
         assertTrue(payday.isPaydayReached)
         assertEquals(280_000L, payday.actualSaved)
         assertEquals(RunwayHealthState.PAYDAY, payday.health)
+    }
+
+    private fun loadEmailFixture(name: String): RawEmailInput {
+        val stream = checkNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/emails/$name")) {
+            "Missing fixture: $name"
+        }
+        val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val normalized = raw.replace("\r\n", "\n")
+        val splitIdx = normalized.indexOf("\n\n")
+        require(splitIdx >= 0) { "Invalid EML fixture: $name" }
+        val headersBlock = normalized.substring(0, splitIdx)
+        val htmlBody = normalized.substring(splitIdx + 2)
+        val headers = mutableMapOf<String, String>()
+        for (line in headersBlock.lines()) {
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            }
+        }
+        val fromHeader = headers["from"].orEmpty()
+        val fromAddr = Regex("<([^>]+)>").find(fromHeader)?.groupValues?.getOrNull(1) ?: fromHeader
+        val subject = headers["subject"]?.let { IdrAndWib.decodeHtmlEntities(it) }
+        return RawEmailInput(
+            id = "fixture-$name",
+            messageId = headers["message-id"] ?: "<$name@test>",
+            fromAddress = fromAddr.lowercase(),
+            toAddress = headers["to"] ?: "user@example.com",
+            subject = subject,
+            emailDate = headers["date"],
+            textBody = null,
+            htmlBody = htmlBody,
+            receivedAt = "2026-10-30T05:00:00.000Z"
+        )
+    }
+
+    @Test
+    fun parsesBankJagoEmailFixturesEn() {
+        val qrisEmail = loadEmailFixture("jago_qris-payment.eml")
+        assertTrue(BankJagoHandler.matchesEmail(qrisEmail))
+        assertNotNull(HandlerRegistry.findForEmail(qrisEmail))
+        val qrisRes = BankJagoHandler.parseEmail(qrisEmail)
+        assertTrue(qrisRes is HandlerParseResult.Parsed)
+        val qrisSig = (qrisRes as HandlerParseResult.Parsed).signal
+        assertEquals(EvidenceChannel.EMAIL, qrisSig.channel)
+        assertEquals(TransactionDirection.OUT, qrisSig.direction)
+        assertEquals(TransactionKind.EXPENSE, qrisSig.kind)
+        assertEquals(3000L, qrisSig.amount)
+        assertEquals("PRATAMA Photocopy & Print", qrisSig.merchant)
+        assertEquals("339907724", qrisSig.externalTxId)
+        assertEquals("500000000001", qrisSig.sourcePocket)
+        assertEquals("2026-10-30T01:16:00.000Z", qrisSig.occurredAt)
+
+        val pocketEmail = loadEmailFixture("jago_pocket-transfer.eml")
+        val pocketRes = BankJagoHandler.parseEmail(pocketEmail)
+        assertTrue(pocketRes is HandlerParseResult.Parsed)
+        val pocketSig = (pocketRes as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, pocketSig.kind)
+        assertEquals(100_000L, pocketSig.amount)
+        assertEquals("Main Pocket → GoPay Tabungan", pocketSig.merchant)
+        assertEquals("Main Pocket", pocketSig.sourcePocket)
+        assertEquals("GoPay Tabungan", pocketSig.destinationPocket)
+
+        val incomingEmail = loadEmailFixture("jago_incoming-transfer.eml")
+        val incomingRes = BankJagoHandler.parseEmail(incomingEmail)
+        assertTrue(incomingRes is HandlerParseResult.Parsed)
+        val incomingSig = (incomingRes as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionDirection.IN, incomingSig.direction)
+        assertEquals(TransactionKind.INCOME, incomingSig.kind)
+        assertEquals(250_000L, incomingSig.amount)
+        assertEquals("GoPay", incomingSig.merchant)
+    }
+
+    @Test
+    fun parsesIndonesianBankJagoEmailsAndFailedStatus() {
+        val selfTransfer = RawEmailInput(
+            id = "id-1",
+            messageId = "<id-1@test>",
+            fromAddress = "noreply@jago.com",
+            toAddress = "receipts@finci.web.id",
+            subject = "Pembayaran berhasil",
+            htmlBody = """
+                <p>Halo JOHN DOE,</p>
+                <table>
+                  <tr><td><p class="transfer-table-title">Dari</p></td><td><p class="transfer-table-content">Kantong Utama</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Ke</p></td><td><p class="transfer-table-content">John Doe</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Jumlah</p></td><td><p class="transfer-table-content">Rp 50.000</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Status Transaksi</p></td><td><p class="transfer-table-content">Berhasil</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Tanggal Transaksi</p></td><td><p class="transfer-table-content">30 Oktober 2026, 09.15 WIB</p></td></tr>
+                </table>
+            """.trimIndent(),
+            receivedAt = "2026-10-30T02:20:00.000Z"
+        )
+        val selfRes = BankJagoHandler.parseEmail(selfTransfer) as HandlerParseResult.Parsed
+        assertEquals(TransactionKind.TRANSFER, selfRes.signal.kind)
+        assertEquals(50_000L, selfRes.signal.amount)
+        assertEquals("2026-10-30T02:15:00.000Z", selfRes.signal.occurredAt)
+
+        val failed = selfTransfer.copy(
+            id = "id-2",
+            htmlBody = selfTransfer.htmlBody!!.replace("Berhasil", "Gagal")
+        )
+        assertTrue(BankJagoHandler.parseEmail(failed) is HandlerParseResult.Ignored)
+
+        val movedId = RawEmailInput(
+            id = "id-3",
+            messageId = "<id-3@test>",
+            fromAddress = "noreply@jago.com",
+            toAddress = "receipts@finci.web.id",
+            subject = "Uang dipindahkan",
+            textBody = "Halo JOHN DOE, Rp 75.000 berhasil dipindahkan dari Kantong Utama ke Kantong Jajan.",
+            receivedAt = "2026-10-30T03:00:00.000Z"
+        )
+        val movedRes = BankJagoHandler.parseEmail(movedId) as HandlerParseResult.Parsed
+        assertEquals(TransactionKind.TRANSFER, movedRes.signal.kind)
+        assertEquals(75_000L, movedRes.signal.amount)
+        assertEquals("Utama → Jajan", movedRes.signal.merchant)
+
+        val incomingId = RawEmailInput(
+            id = "id-4",
+            messageId = "<id-4@test>",
+            fromAddress = "noreply@jago.com",
+            toAddress = "receipts@finci.web.id",
+            subject = "Kamu menerima sejumlah uang dari Alice",
+            textBody = "Halo JOHN DOE, kamu berhasil menerima Rp 120.000 dari akun Alice.",
+            receivedAt = "2026-10-30T04:00:00.000Z"
+        )
+        val incRes = BankJagoHandler.parseEmail(incomingId) as HandlerParseResult.Parsed
+        assertEquals(TransactionKind.INCOME, incRes.signal.kind)
+        assertEquals(TransactionDirection.IN, incRes.signal.direction)
+        assertEquals(120_000L, incRes.signal.amount)
+        assertEquals("Alice", incRes.signal.merchant)
+    }
+
+    @Test
+    fun extractsGmailForwardingVerificationEnAndId() {
+        val en = RawEmailInput(
+            id = "g-1",
+            messageId = "<g-1@google.com>",
+            fromAddress = "forwarding-noreply@google.com",
+            toAddress = "receipts+abcd@finci.web.id",
+            subject = "Gmail Forwarding Confirmation (#987654321)",
+            textBody = "alice@example.com has requested to automatically forward mail to your email address receipts+abcd@finci.web.id.\nConfirmation code: 987654321\nhttps://mail-settings.google.com/mail/vf-abc123",
+            receivedAt = "2026-10-30T04:00:00.000Z"
+        )
+        val enInfo = GmailForwardingHelper.extractGmailForwardingVerification(en)
+        assertNotNull(enInfo)
+        assertEquals("alice@example.com", enInfo?.requestingEmail)
+        assertEquals("receipts+abcd@finci.web.id", enInfo?.destinationEmail)
+        assertEquals("987654321", enInfo?.confirmationCode)
+        assertEquals("https://mail-settings.google.com/mail/vf-abc123", enInfo?.confirmationUrl)
+
+        val id = RawEmailInput(
+            id = "g-2",
+            messageId = "<g-2@google.com>",
+            fromAddress = "forwarding-noreply@google.com",
+            toAddress = "receipts+abcd@finci.web.id",
+            subject = "Konfirmasi Penerusan Gmail (#11223344)",
+            textBody = "alice@example.com telah meminta untuk meneruskan email ke alamat email Anda receipts+abcd@finci.web.id. Kode konfirmasi: 11223344",
+            receivedAt = "2026-10-30T04:00:00.000Z"
+        )
+        val idInfo = GmailForwardingHelper.extractGmailForwardingVerification(id)
+        assertNotNull(idInfo)
+        assertEquals("alice@example.com", idInfo?.requestingEmail)
+        assertEquals("11223344", idInfo?.confirmationCode)
+        assertEquals("from:(noreply@jago.com)", GmailForwardingHelper.buildGmailFilterSearchQuery(listOf("noreply@jago.com")))
     }
 }

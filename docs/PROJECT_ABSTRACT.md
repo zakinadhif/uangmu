@@ -15,7 +15,7 @@ Abstract (300 to 500 words)
 
 5. **How It Differs from Existing Alternatives.** Unlike manual ledgers that create logging fatigue, Uangmu captures outflows passively while focusing strictly on daily runway awareness. Unlike rigid auto-trackers that hide parser errors or shame users for overspending, Uangmu exposes raw multi-channel evidence per entry and reframes drift as calm daily recalibration.
 
-6. **Planned Technologies.** Native Android app in Kotlin (Jetpack Compose Material 3, SQLite, `WorkManager`, in-process `NotificationListenerService`, and a Glance-style Home Screen Runway Widget), paired with a slim Cloudflare Email Routing Worker (D1 + `postal-mime`) on `finci.web.id` and shared TypeScript handlers.
+6. **Planned Technologies.** Native Android app in Kotlin (Jetpack Compose Material 3, SQLite, `WorkManager`, in-process `NotificationListenerService`, all email/notification handlers, and a Glance-style Home Screen Runway Widget), paired with a dumb Cloudflare Email Routing relay Worker (D1 + `postal-mime`, purge-on-ack) on `finci.web.id`.
 
 7. **Expected Benefit and Development Plan.** Users restore tangible awareness of digital spending, catch budget drift early, and make small daily pace corrections before end-of-month shortfalls hit.
 

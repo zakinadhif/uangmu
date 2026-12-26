@@ -1,9 +1,4 @@
 import {
-  buildGmailFilterSearchQuery,
-  buildGmailFilterXml,
-  getAllRegisteredEmailSenders,
-} from "@uangmu/shared";
-import {
   ingestEmailForInbox,
   resolveInboxByAlias,
   sha256Hex,
@@ -18,7 +13,7 @@ export interface Env {
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+  "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type,Authorization",
 };
 
@@ -71,15 +66,6 @@ function serializeEmailForClient(row: InboxEmailRow) {
     textBody: row.text_body,
     htmlBody: row.html_body,
     receivedAt: row.received_at,
-    isGmailVerification: row.is_gmail_verification === 1,
-    verificationCode: row.verification_code,
-    verificationUrl: row.verification_url,
-    parsedHandlerId: row.parsed_handler_id,
-    parseStatus: row.parse_status,
-    parseError: row.parse_error,
-    parsedSignal: row.parsed_signal_json
-      ? JSON.parse(row.parsed_signal_json)
-      : null,
   };
 }
 
@@ -92,7 +78,7 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
   const { pathname } = url;
 
   if (request.method === "GET" && pathname === "/api/health") {
-    return jsonResponse({ ok: true, service: "uangmu-worker" });
+    return jsonResponse({ ok: true, service: "uangmu-worker", mode: "relay" });
   }
 
   if (request.method === "POST" && pathname === "/api/inboxes") {
@@ -112,22 +98,11 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       .bind(inboxId, aliasLocal, aliasEmail, tokenHash, now)
       .run();
 
-    const senderAddresses = getAllRegisteredEmailSenders();
-    const gmailFilterQuery = buildGmailFilterSearchQuery(senderAddresses);
-    const gmailFilterXml = buildGmailFilterXml({
-      senderAddresses,
-      forwardTo: aliasEmail,
-      updatedAt: now,
-    });
-
     return jsonResponse(
       {
         inboxId,
         aliasEmail,
         token,
-        senderAddresses,
-        gmailFilterQuery,
-        gmailFilterXml,
       },
       201
     );
@@ -147,13 +122,17 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
 
     const query = after
       ? env.DB.prepare(
-          `SELECT * FROM "inbox_emails"
+          `SELECT "id", "inbox_id", "message_id", "from_address", "from_name", "to_address",
+                  "subject", "email_date", "text_body", "html_body", "received_at"
+           FROM "inbox_emails"
            WHERE "inbox_id" = ? AND "received_at" > ?
            ORDER BY "received_at" ASC
            LIMIT ?`
         ).bind(inbox.id, after, limit)
       : env.DB.prepare(
-          `SELECT * FROM "inbox_emails"
+          `SELECT "id", "inbox_id", "message_id", "from_address", "from_name", "to_address",
+                  "subject", "email_date", "text_body", "html_body", "received_at"
+           FROM "inbox_emails"
            WHERE "inbox_id" = ?
            ORDER BY "received_at" ASC
            LIMIT ?`
@@ -161,20 +140,6 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
 
     const { results } = await query.all<InboxEmailRow>();
     const rows = results ?? [];
-
-    const latestVerificationRow = await env.DB.prepare(
-      `SELECT "verification_code", "verification_url", "received_at"
-       FROM "inbox_emails"
-       WHERE "inbox_id" = ? AND "is_gmail_verification" = 1
-       ORDER BY "received_at" DESC
-       LIMIT 1`
-    )
-      .bind(inbox.id)
-      .first<{
-        verification_code: string | null;
-        verification_url: string | null;
-        received_at: string;
-      }>();
 
     const serverTime = new Date().toISOString();
     await env.DB.prepare(
@@ -187,15 +152,73 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       inboxId: inbox.id,
       aliasEmail: inbox.alias_email,
       emails: rows.map(serializeEmailForClient),
-      latestGmailVerification: latestVerificationRow
-        ? {
-            confirmationCode: latestVerificationRow.verification_code,
-            confirmationUrl: latestVerificationRow.verification_url,
-            receivedAt: latestVerificationRow.received_at,
-          }
-        : null,
       serverTime,
     });
+  }
+
+  if (request.method === "DELETE" && pathname === "/api/inboxes/me/emails") {
+    const inbox = await authenticateInbox(env.DB, request);
+    if (!inbox) {
+      return jsonResponse({ error: "Token inbox tidak valid" }, 401);
+    }
+
+    let bodyIds: string[] = [];
+    let bodyBefore: string | null = null;
+    const rawBody = await request.text();
+    if (rawBody.trim()) {
+      try {
+        const parsed = JSON.parse(rawBody) as {
+          ids?: unknown;
+          before?: unknown;
+        };
+        if (Array.isArray(parsed.ids)) {
+          bodyIds = parsed.ids
+            .filter((item): item is string => typeof item === "string")
+            .map((id) => id.trim())
+            .filter(Boolean);
+        }
+        if (typeof parsed.before === "string" && parsed.before.trim()) {
+          bodyBefore = parsed.before.trim();
+        }
+      } catch {
+        return jsonResponse({ error: "Body JSON tidak valid" }, 400);
+      }
+    }
+
+    const before = bodyBefore || url.searchParams.get("before")?.trim() || null;
+    if (bodyIds.length === 0 && !before) {
+      return jsonResponse({ error: "Sertakan ids atau before" }, 400);
+    }
+
+    let totalDeleted = 0;
+
+    if (bodyIds.length > 0) {
+      const uniqueIds = Array.from(new Set(bodyIds));
+      const chunkSize = 50;
+      for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+        const chunk = uniqueIds.slice(i, i + chunkSize);
+        const placeholders = chunk.map(() => "?").join(", ");
+        const res = await env.DB.prepare(
+          `DELETE FROM "inbox_emails"
+           WHERE "inbox_id" = ? AND "id" IN (${placeholders})`
+        )
+          .bind(inbox.id, ...chunk)
+          .run();
+        totalDeleted += Number(res.meta?.changes ?? 0);
+      }
+    }
+
+    if (before) {
+      const res = await env.DB.prepare(
+        `DELETE FROM "inbox_emails"
+         WHERE "inbox_id" = ? AND "received_at" <= ?`
+      )
+        .bind(inbox.id, before)
+        .run();
+      totalDeleted += Number(res.meta?.changes ?? 0);
+    }
+
+    return jsonResponse({ deleted: totalDeleted });
   }
 
   if (request.method === "POST" && pathname === "/api/inboxes/me/ingest") {
@@ -266,12 +289,10 @@ export default {
     });
 
     console.log(
-      `[uangmu-worker] ${result.deduplicated ? "Deduplicated" : "Stored"} email`,
+      `[uangmu-worker] ${result.deduplicated ? "Deduplicated" : "Relayed"} email`,
       {
         inboxId: inbox.id,
         emailId: result.email.id,
-        parseStatus: result.email.parse_status,
-        handlerId: result.email.parsed_handler_id,
       }
     );
   },

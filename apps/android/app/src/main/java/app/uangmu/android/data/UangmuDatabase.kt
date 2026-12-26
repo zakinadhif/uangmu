@@ -141,10 +141,40 @@ class UangmuDatabase private constructor(context: Context) :
             ON "handler_signal_logs" ("created_at" DESC)
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "processed_email_ids" (
+                "message_id" TEXT PRIMARY KEY NOT NULL,
+                "processed_at" TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+    }
+
+    fun hasProcessedEmail(messageId: String): Boolean {
+        readableDatabase.rawQuery(
+            """SELECT 1 FROM "processed_email_ids" WHERE "message_id" = ? LIMIT 1""",
+            arrayOf(messageId)
+        ).use { c ->
+            return c.moveToFirst()
+        }
+    }
+
+    fun markEmailProcessed(messageId: String, processedAt: String = IdrAndWib.nowIsoUtc()) {
+        val cv = ContentValues().apply {
+            put("message_id", messageId)
+            put("processed_at", processedAt)
+        }
+        writableDatabase.insertWithOnConflict(
+            "processed_email_ids",
+            null,
+            cv,
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
     }
 
     fun getSetting(key: String): String? {
@@ -554,7 +584,7 @@ class UangmuDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         @Volatile
         private var instance: UangmuDatabase? = null

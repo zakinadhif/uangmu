@@ -59,6 +59,19 @@ data class RawNotificationInput(
     val postedAt: String
 )
 
+data class RawEmailInput(
+    val id: String,
+    val messageId: String,
+    val fromAddress: String,
+    val fromName: String? = null,
+    val toAddress: String,
+    val subject: String? = null,
+    val emailDate: String? = null,
+    val textBody: String? = null,
+    val htmlBody: String? = null,
+    val receivedAt: String
+)
+
 data class ParsedSignal(
     val handlerId: String,
     val channel: EvidenceChannel,
@@ -86,6 +99,8 @@ interface SpendHandler {
     val description: String
     val emailSenderAddresses: List<String>
     val androidPackageNames: List<String>
+    fun matchesEmail(email: RawEmailInput): Boolean
+    fun parseEmail(email: RawEmailInput): HandlerParseResult
     fun matchesNotification(notif: RawNotificationInput): Boolean
     fun parseNotification(notif: RawNotificationInput): HandlerParseResult
 }

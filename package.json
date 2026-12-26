@@ -4,9 +4,8 @@
   "private": true,
   "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "typecheck": "pnpm --filter @uangmu/shared typecheck && pnpm --filter @uangmu/worker typecheck",
-    "test": "pnpm --filter @uangmu/shared test && pnpm --filter @uangmu/worker test && pnpm android:test",
-    "test:shared": "pnpm --filter @uangmu/shared test",
+    "typecheck": "pnpm --filter @uangmu/worker typecheck",
+    "test": "pnpm --filter @uangmu/worker test && pnpm android:test",
     "test:worker": "pnpm --filter @uangmu/worker test",
     "android:test": "node ./apps/android/scripts/android-cli.mjs test",
     "android:build:debug": "node ./apps/android/scripts/android-cli.mjs build:debug",

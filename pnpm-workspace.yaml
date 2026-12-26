@@ -1,6 +1,5 @@
 # Pre-approve build scripts for packages that need native bindings / binaries.
 packages:
-  - "packages/*"
   - "apps/*"
 
 allowBuilds:

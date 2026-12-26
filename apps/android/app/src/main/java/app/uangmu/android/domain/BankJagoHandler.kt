@@ -1,5 +1,7 @@
 package app.uangmu.android.domain
 
+import java.util.Locale
+
 object BankJagoHandler : SpendHandler {
     override val id: String = "bank-jago"
     override val name: String = "Bank Jago"
@@ -25,6 +27,50 @@ object BankJagoHandler : SpendHandler {
     )
     private val RP_AMOUNT_PATTERN = Regex("""(?:Rp|IDR)\.?\s*([\d.,]+)""", RegexOption.IGNORE_CASE)
 
+    // Email patterns
+    private val GREETING_NAME_PATTERN = Regex(
+        """\b(?:Assalamu['’]?alaikum|Hello|Hi|Halo|Dear|Yth\.?)\s+([A-Za-z][A-Za-z0-9 .'-]{1,60}?)\s*,""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TX_DATE_PATTERN = Regex(
+        """\b(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})(?:[,\s]+(\d{1,2})[:.](\d{2}))?"""
+    )
+    private val TR_PATTERN = Regex("""<tr\b[^>]*>((?:(?!<tr\b)[\s\S])*?)</tr>""", RegexOption.IGNORE_CASE)
+    private val TABLE_TITLE_PATTERN = Regex(
+        """<p[^>]*class=["'][^"']*transfer-table-title[^"']*["'][^>]*>([\s\S]*?)</p>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TABLE_CONTENT_PATTERN = Regex(
+        """<p[^>]*class=["'][^"']*transfer-table-content[^"']*["'][^>]*>([\s\S]*?)</p>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PARAM_SPAN_PATTERN = Regex(
+        """<span[^>]*class=["'][^"']*param[^"']*["'][^>]*>([\s\S]*?)</span>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EMAIL_MOVED_EN = Regex(
+        """(?:Rp|IDR)\.?\s*([\d.,]+)\s+has\s+been\s+moved\s+from\s+your\s+(.+?)\s+Pocket\s+to\s+your\s+(.+?)\s+Pocket""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EMAIL_MOVED_ID = Regex(
+        """(?:Rp|IDR)\.?\s*([\d.,]+)\s+(?:telah|berhasil)\s+dipindahkan\s+dari\s+(?:Kantong\s+)?(.+?)\s+ke\s+(?:Kantong\s+)?(.+?)(?:\.|Anda|Kamu|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EMAIL_RECEIVED_EN = Regex(
+        """has\s+received\s+(?:Rp|IDR)\.?\s*([\d.,]+)\s+from\s+(?:a\s+|an\s+)?(.+?)(?:\s+account)?(?:\.|You\s+can|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EMAIL_RECEIVED_ID = Regex(
+        """(?:telah|berhasil)\s+menerima\s+(?:Rp|IDR)\.?\s*([\d.,]+)\s+dari\s+(?:akun\s+)?(.+?)(?:\.|Kamu\s+bisa|Anda\s+dapat|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUBJECT_SENDER_PATTERN = Regex(
+        """(?:received\s+some\s+money\s+from|menerima\s+(?:sejumlah\s+)?(?:uang|dana)\s+dari)\s+(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUCCESS_STATUSES = setOf("successful", "success", "berhasil", "sukses")
+
+    // Notification patterns
     private val POCKET_MOVE_EN = Regex(
         """(?:(?:moved|transferred)\s+(?:Rp|IDR)\.?\s*[\d.,]+|(?:Rp|IDR)\.?\s*[\d.,]+\s+(?:has\s+been\s+|was\s+)?(?:moved|transferred))\s+from\s+(?:your\s+)?(.+?)\s+(?:Pocket\s+)?to\s+(?:your\s+)?(.+?)(?:\s+Pocket)?(?:\.|$)""",
         RegexOption.IGNORE_CASE
@@ -75,6 +121,209 @@ object BankJagoHandler : SpendHandler {
         append("  \"bigText\": ").append(notif.bigText?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
         append("  \"postedAt\": \"").append(escapeJson(notif.postedAt)).append("\"\n")
         append("}")
+    }
+
+    private fun buildEmailRawPayload(email: RawEmailInput): String {
+        val body = (email.textBody?.takeIf { it.isNotBlank() } ?: IdrAndWib.stripHtmlTags(email.htmlBody.orEmpty()))
+            .take(1800)
+        val date = email.emailDate ?: email.receivedAt
+        return buildString {
+            append("{\n")
+            append("  \"from\": \"").append(escapeJson(email.fromAddress)).append("\",\n")
+            append("  \"subject\": \"").append(escapeJson(email.subject.orEmpty())).append("\",\n")
+            append("  \"date\": \"").append(escapeJson(date)).append("\",\n")
+            append("  \"snippet\": \"").append(escapeJson(body)).append("\"\n")
+            append("}")
+        }
+    }
+
+    private fun extractJagoGreetingName(html: String, text: String): String? {
+        val combined = "${IdrAndWib.stripHtmlTags(html)}\n$text"
+        return GREETING_NAME_PATTERN.find(combined)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun parseJagoTransactionDate(rawDate: String?): String? {
+        if (rawDate.isNullOrBlank()) return null
+        val match = TX_DATE_PATTERN.find(rawDate) ?: return null
+        val day = match.groupValues[1].toIntOrNull() ?: return null
+        val monthName = match.groupValues[2]
+        val year = match.groupValues[3].toIntOrNull() ?: return null
+        val hours = match.groupValues[4].toIntOrNull() ?: 12
+        val minutes = match.groupValues[5].toIntOrNull() ?: 0
+        return IdrAndWib.parseWibDateTime(year, monthName, day, hours, minutes, 0)
+    }
+
+    private fun extractSummaryRows(html: String): Map<String, List<String>> {
+        val rows = mutableMapOf<String, List<String>>()
+        for (trMatch in TR_PATTERN.findAll(html)) {
+            val rowHtml = trMatch.groupValues[1]
+            val titleMatch = TABLE_TITLE_PATTERN.find(rowHtml) ?: continue
+            val key = IdrAndWib.stripHtmlTags(titleMatch.groupValues[1]).lowercase(Locale.US)
+            val contents = TABLE_CONTENT_PATTERN.findAll(rowHtml)
+                .map { IdrAndWib.stripHtmlTags(it.groupValues[1]) }
+                .filter { it.isNotEmpty() }
+                .toList()
+            if (key.isNotEmpty() && contents.isNotEmpty()) {
+                rows[key] = contents
+            }
+        }
+        return rows
+    }
+
+    private fun getSummaryValue(rows: Map<String, List<String>>, keys: List<String>): List<String>? {
+        for (k in keys) {
+            val hit = rows[k]
+            if (!hit.isNullOrEmpty()) return hit
+        }
+        return null
+    }
+
+    private fun resolveEmailTimestamp(email: RawEmailInput): String =
+        IdrAndWib.parseEmailHeaderDate(email.emailDate)
+            ?: IdrAndWib.parseEmailHeaderDate(email.receivedAt)
+            ?: IdrAndWib.nowIsoUtc()
+
+    override fun matchesEmail(email: RawEmailInput): Boolean =
+        IdrAndWib.matchesSenderOrForwarded(
+            email = email,
+            addresses = emailSenderAddresses,
+            domains = listOf("jago.com")
+        )
+
+    override fun parseEmail(email: RawEmailInput): HandlerParseResult {
+        val html = email.htmlBody.orEmpty()
+        val text = email.textBody.orEmpty()
+
+        if (html.isBlank() && text.isBlank()) {
+            return HandlerParseResult.Unparsed("Email Bank Jago tidak memiliki isi teks maupun HTML")
+        }
+
+        val holderNorm = IdrAndWib.normalizePersonName(extractJagoGreetingName(html, text))
+        val rawPayload = buildEmailRawPayload(email)
+
+        // 1. Structured Transaction Summary table (EN & ID)
+        val summaryRows = extractSummaryRows(html)
+        if (summaryRows.isNotEmpty()) {
+            val status = getSummaryValue(summaryRows, listOf("transaction status", "status transaksi", "status"))
+                ?.firstOrNull()
+            if (status != null && !SUCCESS_STATUSES.contains(status.trim().lowercase(Locale.US))) {
+                return HandlerParseResult.Ignored("Status transaksi \"$status\" (bukan transaksi berhasil)")
+            }
+
+            val rawAmount = getSummaryValue(summaryRows, listOf("amount", "jumlah", "nominal"))
+                ?.firstOrNull().orEmpty()
+            val amount = RP_AMOUNT_PATTERN.find(rawAmount)?.groupValues?.getOrNull(1)
+                ?.let { IdrAndWib.parseIdrAmountString(it) }
+            if (amount == null || amount <= 0L) {
+                return HandlerParseResult.Unparsed("Gagal membaca nominal dari \"$rawAmount\"")
+            }
+
+            val merchant = getSummaryValue(summaryRows, listOf("to", "ke", "penerima", "merchant"))
+                ?.firstOrNull()?.trim()
+            if (merchant.isNullOrBlank()) {
+                return HandlerParseResult.Unparsed("Gagal membaca nama merchant/penerima dari tabel transaksi")
+            }
+
+            val fromPocket = getSummaryValue(summaryRows, listOf("from", "dari"))
+                ?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            val externalTxId = getSummaryValue(
+                summaryRows,
+                listOf("transaction id", "id transaksi", "reference", "no. referensi", "terminal id")
+            )?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+            val merchantNorm = IdrAndWib.normalizePersonName(merchant)
+            val isSelfRecipient = holderNorm.length >= 3 && merchantNorm == holderNorm
+            val isEwalletOrPocketTopup = EWALLET_OR_POCKET_PATTERN.containsMatchIn(merchant)
+            val kind = if (isSelfRecipient || isEwalletOrPocketTopup) {
+                TransactionKind.TRANSFER
+            } else {
+                TransactionKind.EXPENSE
+            }
+
+            val rawDate = getSummaryValue(summaryRows, listOf("transaction date", "tanggal transaksi", "tanggal"))
+                ?.firstOrNull()
+            val occurredAt = parseJagoTransactionDate(rawDate) ?: resolveEmailTimestamp(email)
+
+            return HandlerParseResult.Parsed(
+                ParsedSignal(
+                    handlerId = id,
+                    channel = EvidenceChannel.EMAIL,
+                    amount = amount,
+                    direction = TransactionDirection.OUT,
+                    kind = kind,
+                    merchant = merchant,
+                    occurredAt = occurredAt,
+                    externalTxId = externalTxId,
+                    sourcePocket = fromPocket,
+                    rawSummary = email.subject?.trim()?.takeIf { it.isNotEmpty() } ?: "Pembayaran ke $merchant",
+                    rawPayload = rawPayload
+                )
+            )
+        }
+
+        val combinedText = "${IdrAndWib.stripHtmlTags(html)}\n$text"
+
+        // 2. Pocket-to-Pocket transfer (EN & ID)
+        val paramSpans = PARAM_SPAN_PATTERN.findAll(html)
+            .map { IdrAndWib.stripHtmlTags(it.groupValues[1]) }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        val movedMatch = EMAIL_MOVED_EN.find(combinedText) ?: EMAIL_MOVED_ID.find(combinedText)
+        if (movedMatch != null) {
+            val amount = IdrAndWib.parseIdrAmountString(movedMatch.groupValues[1])
+            if (amount == null || amount <= 0L) {
+                return HandlerParseResult.Unparsed("Nominal pindah kantong Bank Jago tidak valid")
+            }
+            val fromPocket = if (paramSpans.size >= 2) paramSpans[0] else movedMatch.groupValues[2].trim()
+            val toPocket = if (paramSpans.size >= 2) paramSpans[1] else movedMatch.groupValues[3].trim()
+
+            return HandlerParseResult.Parsed(
+                ParsedSignal(
+                    handlerId = id,
+                    channel = EvidenceChannel.EMAIL,
+                    amount = amount,
+                    direction = TransactionDirection.OUT,
+                    kind = TransactionKind.TRANSFER,
+                    merchant = "$fromPocket → $toPocket",
+                    occurredAt = resolveEmailTimestamp(email),
+                    sourcePocket = fromPocket,
+                    destinationPocket = toPocket,
+                    rawSummary = email.subject?.trim()?.takeIf { it.isNotEmpty() } ?: "Pindah kantong $fromPocket → $toPocket",
+                    rawPayload = rawPayload
+                )
+            )
+        }
+
+        // 3. Incoming Transfer (EN & ID)
+        val receivedMatch = EMAIL_RECEIVED_EN.find(combinedText) ?: EMAIL_RECEIVED_ID.find(combinedText)
+        if (receivedMatch != null) {
+            val amount = IdrAndWib.parseIdrAmountString(receivedMatch.groupValues[1])
+            if (amount == null || amount <= 0L) {
+                return HandlerParseResult.Unparsed("Nominal uang masuk Bank Jago tidak valid")
+            }
+            val subjectSender = SUBJECT_SENDER_PATTERN.find(email.subject.orEmpty())?.groupValues?.getOrNull(1)
+            val merchant = (subjectSender ?: receivedMatch.groupValues[2]).trim()
+            val senderNorm = IdrAndWib.normalizePersonName(merchant)
+            val isSelfSender = holderNorm.length >= 3 && senderNorm == holderNorm
+            val kind = if (isSelfSender) TransactionKind.TRANSFER else TransactionKind.INCOME
+
+            return HandlerParseResult.Parsed(
+                ParsedSignal(
+                    handlerId = id,
+                    channel = EvidenceChannel.EMAIL,
+                    amount = amount,
+                    direction = TransactionDirection.IN,
+                    kind = kind,
+                    merchant = merchant,
+                    occurredAt = resolveEmailTimestamp(email),
+                    rawSummary = email.subject?.trim()?.takeIf { it.isNotEmpty() } ?: "Uang masuk dari $merchant",
+                    rawPayload = rawPayload
+                )
+            )
+        }
+
+        return HandlerParseResult.Unparsed("Format email Bank Jago tidak dikenali")
     }
 
     override fun matchesNotification(notif: RawNotificationInput): Boolean =

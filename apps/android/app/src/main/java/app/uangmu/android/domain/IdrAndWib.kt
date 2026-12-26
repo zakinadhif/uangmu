@@ -15,6 +15,110 @@ object IdrAndWib {
         "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
         "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
     )
+    private val MONTH_INDEX: Map<String, Int> = mapOf(
+        "jan" to 0, "january" to 0, "januari" to 0,
+        "feb" to 1, "february" to 1, "februari" to 1,
+        "mar" to 2, "march" to 2, "maret" to 2,
+        "apr" to 3, "april" to 3,
+        "may" to 4, "mei" to 4,
+        "jun" to 5, "june" to 5, "juni" to 5,
+        "jul" to 6, "july" to 6, "juli" to 6,
+        "aug" to 7, "agu" to 7, "ags" to 7, "august" to 7, "agustus" to 7,
+        "sep" to 8, "sept" to 8, "september" to 8,
+        "oct" to 9, "okt" to 9, "october" to 9, "oktober" to 9,
+        "nov" to 10, "november" to 10,
+        "dec" to 11, "des" to 11, "december" to 11, "desember" to 11
+    )
+    private val EMAIL_DATE_PATTERNS = arrayOf(
+        "EEE, dd MMM yyyy HH:mm:ss Z",
+        "EEE, d MMM yyyy HH:mm:ss Z",
+        "EEE, dd MMM yyyy HH:mm:ss z",
+        "EEE, d MMM yyyy HH:mm:ss z",
+        "dd MMM yyyy HH:mm:ss Z",
+        "d MMM yyyy HH:mm:ss Z",
+        "dd MMM yyyy HH:mm:ss z",
+        "d MMM yyyy HH:mm:ss z"
+    )
+
+    fun decodeHtmlEntities(input: String): String =
+        input
+            .replace(Regex("&nbsp;", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("&amp;", RegexOption.IGNORE_CASE), "&")
+            .replace(Regex("&lt;", RegexOption.IGNORE_CASE), "<")
+            .replace(Regex("&gt;", RegexOption.IGNORE_CASE), ">")
+            .replace(Regex("&quot;", RegexOption.IGNORE_CASE), "\"")
+            .replace("&#39;", "'")
+            .replace(Regex("&#x27;", RegexOption.IGNORE_CASE), "'")
+
+    fun stripHtmlTags(html: String): String =
+        decodeHtmlEntities(
+            html
+                .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<[^>]+>"), " ")
+        )
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    fun normalizePersonName(name: String?): String {
+        if (name.isNullOrBlank()) return ""
+        return name
+            .replace(Regex("""\b(?:bpk|ibu|sdr|sdri|mr|mrs|ms|dr|drs|ir)\b\.?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^a-zA-Z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.US)
+    }
+
+    fun parseWibDateTime(
+        year: Int,
+        monthName: String,
+        day: Int,
+        hours: Int = 12,
+        minutes: Int = 0,
+        seconds: Int = 0
+    ): String? {
+        val monthIdx = MONTH_INDEX[monthName.lowercase(Locale.US)] ?: return null
+        if (day !in 1..31) return null
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        cal.clear()
+        cal.set(year, monthIdx, day, hours, minutes, seconds)
+        val utcMs = cal.timeInMillis - WIB_OFFSET_MS
+        return formatIsoUtc(utcMs)
+    }
+
+    fun parseEmailHeaderDate(emailDate: String?): String? {
+        if (emailDate.isNullOrBlank()) return null
+        val trimmed = emailDate.trim()
+        parseIsoToEpochMs(trimmed)?.let { return formatIsoUtc(it) }
+        val normalized = trimmed.replace(Regex("\\s+\\([^)]*\\)\\s*$"), "")
+        for (pattern in EMAIL_DATE_PATTERNS) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                val parsed = fmt.parse(normalized)
+                if (parsed != null) return formatIsoUtc(parsed.time)
+            } catch (_: Exception) {
+                // Try next pattern
+            }
+        }
+        return null
+    }
+
+    fun matchesSenderOrForwarded(
+        email: RawEmailInput,
+        addresses: List<String>,
+        domains: List<String> = emptyList(),
+        bodyMarkers: List<String> = addresses
+    ): Boolean {
+        val fromAddr = email.fromAddress.trim().lowercase(Locale.US)
+        if (addresses.any { fromAddr == it.lowercase(Locale.US) }) return true
+        for (domain in domains) {
+            val suffix = if (domain.startsWith("@")) domain.lowercase(Locale.US) else "@${domain.lowercase(Locale.US)}"
+            if (fromAddr.endsWith(suffix)) return true
+        }
+        val bodyCombined = "${email.textBody.orEmpty()}\n${email.htmlBody.orEmpty()}".lowercase(Locale.US)
+        return bodyMarkers.any { bodyCombined.contains(it.lowercase(Locale.US)) }
+    }
 
     fun parseIdrAmountString(rawNumeric: String): Long? {
         val cleaned = rawNumeric.trim().replace(Regex("\\s+"), "")
