@@ -1,0 +1,14 @@
+node_modules
+.env*
+.next
+next-env.d.ts
+dist/
+.vinext/
+.wrangler/
+*.tsbuildinfo
+.dev.vars
+.expo/
+apps/mobile/dist/
+apps/mobile/android/
+apps/mobile/ios/
+apps/mobile/.cxx-stage/
