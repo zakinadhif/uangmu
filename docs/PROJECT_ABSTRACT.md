@@ -15,13 +15,13 @@ Abstract (300 to 500 words)
 
 5. **How It Differs from Existing Alternatives.** Unlike manual ledgers that create logging fatigue, Uangmu captures outflows passively while focusing strictly on daily runway awareness. Unlike rigid auto-trackers that hide parser errors or shame users for overspending, Uangmu exposes raw multi-channel evidence per entry and reframes drift as calm daily recalibration.
 
-6. **Planned Technologies.** Monorepo using Expo (React Native / Android), `expo-sqlite`, `expo-secure-store`, and a native Android `NotificationListenerService` module, paired with a slim Cloudflare Email Routing Worker (D1 + `postal-mime`) and shared TypeScript handlers.
+6. **Planned Technologies.** Native Android app in Kotlin (Jetpack Compose Material 3, SQLite, `WorkManager`, in-process `NotificationListenerService`, and a Glance-style Home Screen Runway Widget), paired with a slim Cloudflare Email Routing Worker (D1 + `postal-mime`) on `finci.web.id` and shared TypeScript handlers.
 
 7. **Expected Benefit and Development Plan.** Users restore tangible awareness of digital spending, catch budget drift early, and make small daily pace corrections before end-of-month shortfalls hit.
 
    **Development Plan:**
 
-   1. **Phase 1 (MVP):** Scaffold the monorepo (Expo Android app + slim Cloudflare Email Worker), build the modular handler registry with the Bank Jago notification and email handler, evidence reconciliation, payday runway gauge with automatic smoothing, minimalist feed with evidence/dispute sheet, and manual `+` fallback.
+   1. **Phase 1 (MVP):** Build the native Kotlin Android app (`apps/android`) with in-process Bank Jago notification parsing, background email sync from the slim Cloudflare Email Worker (`apps/worker`), non-timing 1-to-1 evidence reconciliation, payday runway gauge with protected Target Tabungan and automatic smoothing, Home Screen Runway Widget, minimalist feed with evidence/dispute/delete sheet, handler signal logs with delete/confirmation, and manual `+` fallback.
    2. **Phase 2:** Add installable handlers for more Indonesian banks and e-wallets (BCA, GoPay, OVO, DANA, ShopeePay) and leverage stored transfer logs for richer calibration.
 
    **Main Risk & Mitigation:**

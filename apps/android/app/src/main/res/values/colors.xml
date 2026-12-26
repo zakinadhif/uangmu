@@ -1,0 +1,7 @@
+<resources>
+    <color name="uangmu_white">#FFFFFF</color>
+    <color name="uangmu_ink">#0A0A0A</color>
+    <color name="uangmu_muted">#525252</color>
+    <color name="uangmu_border">#E5E5E5</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

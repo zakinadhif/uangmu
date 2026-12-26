@@ -1,0 +1,413 @@
+package app.uangmu.android.data
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import app.uangmu.android.domain.EntryEvidence
+import app.uangmu.android.domain.EntryStatus
+import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.HandlerParseResult
+import app.uangmu.android.domain.HandlerRegistry
+import app.uangmu.android.domain.HandlerSignalLog
+import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ParsedSignal
+import app.uangmu.android.domain.RawNotificationInput
+import app.uangmu.android.domain.Reconciler
+import app.uangmu.android.domain.RunwayEngine
+import app.uangmu.android.domain.SpendingEntry
+import app.uangmu.android.domain.TransactionDirection
+import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.widget.UangmuRunwayWidget
+import java.util.UUID
+
+class IngestionRepository(private val context: Context) {
+    val db: UangmuDatabase = UangmuDatabase.getInstance(context)
+    val workerClient: WorkerApiClient = WorkerApiClient(context)
+
+    fun isRealityCheckEnabled(): Boolean = db.getSetting(KEY_REALITY_CHECK) == "1"
+
+    fun setRealityCheckEnabled(enabled: Boolean) {
+        db.setSetting(KEY_REALITY_CHECK, if (enabled) "1" else "0")
+    }
+
+    @Synchronized
+    fun ingestNotification(notif: RawNotificationInput) {
+        val handler = HandlerRegistry.findForNotification(notif) ?: return
+        if (!db.isHandlerEnabled(handler.id)) return
+
+        val now = IdrAndWib.nowIsoUtc()
+        val result = handler.parseNotification(notif)
+        when (result) {
+            is HandlerParseResult.Ignored -> {
+                db.insertSignalLog(
+                    HandlerSignalLog(
+                        id = UUID.randomUUID().toString(),
+                        handlerId = handler.id,
+                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                        outcome = "ignored",
+                        amount = null,
+                        merchant = null,
+                        reason = result.reason,
+                        rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
+                        rawPayload = """{"title":"${notif.title}","text":"${notif.text}"}""",
+                        linkedEntryId = null,
+                        occurredAt = notif.postedAt,
+                        createdAt = now
+                    )
+                )
+            }
+            is HandlerParseResult.Unparsed -> {
+                db.insertSignalLog(
+                    HandlerSignalLog(
+                        id = UUID.randomUUID().toString(),
+                        handlerId = handler.id,
+                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                        outcome = "unparsed",
+                        amount = null,
+                        merchant = null,
+                        reason = result.reason,
+                        rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
+                        rawPayload = """{"title":"${notif.title}","text":"${notif.text}"}""",
+                        linkedEntryId = null,
+                        occurredAt = notif.postedAt,
+                        createdAt = now
+                    )
+                )
+            }
+            is HandlerParseResult.Parsed -> {
+                persistParsedSignal(result.signal)
+            }
+        }
+        UangmuRunwayWidget.refreshAll(context)
+    }
+
+    @Synchronized
+    fun syncEmailsFromWorker(): Int {
+        val pulled = workerClient.pullInboxEmails() ?: return 0
+        val now = IdrAndWib.nowIsoUtc()
+        var processed = 0
+        for (item in pulled.emails) {
+            processed++
+            if (item.isGmailVerification) {
+                db.insertSignalLog(
+                    HandlerSignalLog(
+                        id = UUID.randomUUID().toString(),
+                        handlerId = "gmail_forwarding",
+                        channel = EvidenceChannel.EMAIL,
+                        outcome = "ignored",
+                        amount = null,
+                        merchant = null,
+                        reason = item.parseError ?: "Verifikasi penerusan Gmail diterima",
+                        rawSummary = item.subject ?: "Gmail Forwarding Verification",
+                        rawPayload = """{"verificationCode":"${item.verificationCode.orEmpty()}"}""",
+                        linkedEntryId = null,
+                        occurredAt = item.receivedAt,
+                        createdAt = now
+                    )
+                )
+            } else if (item.parsedSignal != null) {
+                if (db.isHandlerEnabled(item.parsedSignal.handlerId)) {
+                    persistParsedSignal(item.parsedSignal)
+                }
+            } else {
+                db.insertSignalLog(
+                    HandlerSignalLog(
+                        id = UUID.randomUUID().toString(),
+                        handlerId = "bank-jago",
+                        channel = EvidenceChannel.EMAIL,
+                        outcome = if (item.parseStatus == "ignored") "ignored" else "unparsed",
+                        amount = null,
+                        merchant = null,
+                        reason = item.parseError ?: "Email belum dikenali",
+                        rawSummary = item.subject ?: item.fromAddress,
+                        rawPayload = """{"from":"${item.fromAddress}","subject":"${item.subject.orEmpty()}"}""",
+                        linkedEntryId = null,
+                        occurredAt = item.receivedAt,
+                        createdAt = now
+                    )
+                )
+            }
+        }
+        UangmuRunwayWidget.refreshAll(context)
+        return processed
+    }
+
+    private fun persistParsedSignal(signal: ParsedSignal) {
+        val now = IdrAndWib.nowIsoUtc()
+        val cycle = db.getActiveCycle()
+
+        if (signal.kind != TransactionKind.EXPENSE || cycle == null) {
+            db.insertSignalLog(
+                HandlerSignalLog(
+                    id = UUID.randomUUID().toString(),
+                    handlerId = signal.handlerId,
+                    channel = signal.channel,
+                    outcome = signal.kind.value,
+                    amount = signal.amount,
+                    merchant = signal.merchant,
+                    reason = when {
+                        cycle == null -> "Belum ada siklus aktif"
+                        signal.kind == TransactionKind.TRANSFER ->
+                            "Transfer/pindah kantong dicatat di balik layar (tidak dihitung sebagai pengeluaran)"
+                        else -> "Uang masuk dicatat di balik layar (tidak memengaruhi dana siklus)"
+                    },
+                    rawSummary = signal.rawSummary,
+                    rawPayload = signal.rawPayload,
+                    linkedEntryId = null,
+                    occurredAt = signal.occurredAt,
+                    createdAt = now
+                )
+            )
+            return
+        }
+
+        val existing = db.listCycleEntriesWithEvidences(cycle.id)
+        val match = Reconciler.findMatchingEntry(cycle.id, signal, existing)
+
+        if (match != null) {
+            val mergedMerchant = Reconciler.resolveMergedMerchant(
+                existingMerchant = match.entry.merchant,
+                existingChannels = match.entry.evidences.map { it.channel },
+                incomingMerchant = signal.merchant,
+                incomingChannel = signal.channel,
+                userEdited = match.entry.userEdited
+            )
+            db.insertEvidence(
+                EntryEvidence(
+                    id = UUID.randomUUID().toString(),
+                    entryId = match.entry.id,
+                    handlerId = signal.handlerId,
+                    channel = signal.channel,
+                    externalTxId = signal.externalTxId,
+                    amount = signal.amount,
+                    merchant = signal.merchant,
+                    occurredAt = signal.occurredAt,
+                    rawSummary = signal.rawSummary,
+                    rawPayload = signal.rawPayload,
+                    createdAt = now
+                )
+            )
+            db.updateEntryOnMerge(match.entry.id, mergedMerchant, signal.externalTxId)
+            db.insertSignalLog(
+                HandlerSignalLog(
+                    id = UUID.randomUUID().toString(),
+                    handlerId = signal.handlerId,
+                    channel = signal.channel,
+                    outcome = "expense",
+                    amount = signal.amount,
+                    merchant = signal.merchant,
+                    reason = "Digabungkan ke entri yang ada (${match.reason})",
+                    rawSummary = signal.rawSummary,
+                    rawPayload = signal.rawPayload,
+                    linkedEntryId = match.entry.id,
+                    occurredAt = signal.occurredAt,
+                    createdAt = now
+                )
+            )
+            return
+        }
+
+        val entryId = UUID.randomUUID().toString()
+        db.insertSpendingEntry(
+            SpendingEntry(
+                id = entryId,
+                cycleId = cycle.id,
+                handlerId = signal.handlerId,
+                direction = signal.direction,
+                kind = signal.kind,
+                status = EntryStatus.ACTIVE,
+                amount = signal.amount,
+                merchant = signal.merchant,
+                occurredAt = signal.occurredAt,
+                occurredDateKey = IdrAndWib.getWibDateKey(signal.occurredAt),
+                externalTxId = signal.externalTxId,
+                userEdited = false,
+                note = null,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        db.insertEvidence(
+            EntryEvidence(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                handlerId = signal.handlerId,
+                channel = signal.channel,
+                externalTxId = signal.externalTxId,
+                amount = signal.amount,
+                merchant = signal.merchant,
+                occurredAt = signal.occurredAt,
+                rawSummary = signal.rawSummary,
+                rawPayload = signal.rawPayload,
+                createdAt = now
+            )
+        )
+        db.insertSignalLog(
+            HandlerSignalLog(
+                id = UUID.randomUUID().toString(),
+                handlerId = signal.handlerId,
+                channel = signal.channel,
+                outcome = "expense",
+                amount = signal.amount,
+                merchant = signal.merchant,
+                reason = null,
+                rawSummary = signal.rawSummary,
+                rawPayload = signal.rawPayload,
+                linkedEntryId = entryId,
+                occurredAt = signal.occurredAt,
+                createdAt = now
+            )
+        )
+        maybePostRealityCheck(cycle.id, signal)
+    }
+
+    fun recordManualSpend(amount: Long, merchant: String, note: String?) {
+        val cycle = db.getActiveCycle() ?: return
+        val now = IdrAndWib.nowIsoUtc()
+        val entryId = UUID.randomUUID().toString()
+        val cleanMerchant = merchant.trim().ifBlank { "Pengeluaran Tunai" }
+        db.insertSpendingEntry(
+            SpendingEntry(
+                id = entryId,
+                cycleId = cycle.id,
+                handlerId = "manual",
+                direction = TransactionDirection.OUT,
+                kind = TransactionKind.EXPENSE,
+                status = EntryStatus.ACTIVE,
+                amount = amount,
+                merchant = cleanMerchant,
+                occurredAt = now,
+                occurredDateKey = IdrAndWib.getWibDateKey(now),
+                externalTxId = null,
+                userEdited = true,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        db.insertEvidence(
+            EntryEvidence(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                handlerId = "manual",
+                channel = EvidenceChannel.MANUAL,
+                externalTxId = null,
+                amount = amount,
+                merchant = cleanMerchant,
+                occurredAt = now,
+                rawSummary = "Input manual · ${IdrAndWib.formatIdr(amount)}",
+                rawPayload = """{"source":"manual","amount":$amount,"merchant":"$cleanMerchant"}""",
+                createdAt = now
+            )
+        )
+        UangmuRunwayWidget.refreshAll(context)
+    }
+
+    fun simulateJagoSignal(kind: String) {
+        val now = IdrAndWib.nowIsoUtc()
+        when (kind) {
+            "qris_notif" -> ingestNotification(
+                RawNotificationInput(
+                    id = UUID.randomUUID().toString(),
+                    packageName = "com.jago.digitalBanking",
+                    title = "Pembayaran berhasil",
+                    text = "Pembayaran Rp 25.000 ke KOPI KENANGAN.",
+                    postedAt = now
+                )
+            )
+            "qris_email" -> persistParsedSignal(
+                ParsedSignal(
+                    handlerId = "bank-jago",
+                    channel = EvidenceChannel.EMAIL,
+                    amount = 25000L,
+                    direction = TransactionDirection.OUT,
+                    kind = TransactionKind.EXPENSE,
+                    merchant = "KOPI KENANGAN RUKO",
+                    occurredAt = now,
+                    rawSummary = "Email struk · KOPI KENANGAN RUKO",
+                    rawPayload = """{"from":"noreply@jago.com","amount":25000,"to":"KOPI KENANGAN RUKO"}"""
+                )
+            )
+            "pocket_move" -> ingestNotification(
+                RawNotificationInput(
+                    id = UUID.randomUUID().toString(),
+                    packageName = "com.jago.digitalBanking",
+                    title = "Uang berpindah",
+                    text = "Rp 100.000 dipindahkan dari Kantong Utama ke Kantong Harian.",
+                    postedAt = now
+                )
+            )
+            "incoming" -> ingestNotification(
+                RawNotificationInput(
+                    id = UUID.randomUUID().toString(),
+                    packageName = "com.jago.digitalBanking",
+                    title = "Uang masuk",
+                    text = "Kamu menerima Rp 250.000 dari GoPay.",
+                    postedAt = now
+                )
+            )
+        }
+        UangmuRunwayWidget.refreshAll(context)
+    }
+
+    private fun maybePostRealityCheck(cycleId: String, signal: ParsedSignal) {
+        if (!isRealityCheckEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val cycle = db.getActiveCycle() ?: return
+        if (cycle.id != cycleId) return
+        val entries = db.listCycleEntriesWithEvidences(cycle.id)
+        val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries)
+
+        ensureNotificationChannel()
+        val title = "${IdrAndWib.formatIdr(signal.amount)} tercatat · ${signal.merchant}"
+        val body = when {
+            snap.eatingIntoSavings > 0L ->
+                "Dana belanja habis — memakan target tabungan ${IdrAndWib.formatIdr(snap.eatingIntoSavings)}."
+            snap.safeToSpendToday >= 0L ->
+                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Besok → gajian: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+            else ->
+                "Lewat ${IdrAndWib.formatIdr(-snap.safeToSpendToday)} hari ini. Ritme baru: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(context)
+            .notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), notification)
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Pengingat Realita Pengeluaran",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifikasi opsional setelah pengeluaran Bank Jago tercatat."
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    companion object {
+        const val KEY_REALITY_CHECK = "reality_check_notif_enabled"
+        private const val CHANNEL_ID = "uangmu_reality_check"
+    }
+}

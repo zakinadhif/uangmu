@@ -1,0 +1,179 @@
+package app.uangmu.android.domain
+
+enum class EvidenceChannel(val value: String) {
+    ANDROID_NOTIFICATION("android_notification"),
+    EMAIL("email"),
+    MANUAL("manual");
+
+    companion object {
+        fun fromValue(raw: String): EvidenceChannel =
+            entries.firstOrNull { it.value == raw } ?: MANUAL
+    }
+}
+
+enum class TransactionDirection(val value: String) {
+    OUT("out"),
+    IN("in");
+
+    companion object {
+        fun fromValue(raw: String): TransactionDirection =
+            if (raw == "in") IN else OUT
+    }
+}
+
+enum class TransactionKind(val value: String) {
+    EXPENSE("expense"),
+    TRANSFER("transfer"),
+    INCOME("income");
+
+    companion object {
+        fun fromValue(raw: String): TransactionKind =
+            entries.firstOrNull { it.value == raw } ?: EXPENSE
+    }
+}
+
+enum class EntryStatus(val value: String) {
+    ACTIVE("active"),
+    DISPUTED("disputed");
+
+    companion object {
+        fun fromValue(raw: String): EntryStatus =
+            if (raw == "disputed") DISPUTED else ACTIVE
+    }
+}
+
+enum class RunwayHealthState {
+    HEALTHY,
+    SMOOTHING,
+    EATING_SAVINGS,
+    PAYDAY
+}
+
+data class RawNotificationInput(
+    val id: String,
+    val packageName: String,
+    val title: String,
+    val text: String,
+    val bigText: String? = null,
+    val subText: String? = null,
+    val postedAt: String
+)
+
+data class ParsedSignal(
+    val handlerId: String,
+    val channel: EvidenceChannel,
+    val amount: Long,
+    val direction: TransactionDirection,
+    val kind: TransactionKind,
+    val merchant: String,
+    val occurredAt: String,
+    val externalTxId: String? = null,
+    val sourcePocket: String? = null,
+    val destinationPocket: String? = null,
+    val rawSummary: String,
+    val rawPayload: String
+)
+
+sealed interface HandlerParseResult {
+    data class Parsed(val signal: ParsedSignal) : HandlerParseResult
+    data class Ignored(val reason: String) : HandlerParseResult
+    data class Unparsed(val reason: String) : HandlerParseResult
+}
+
+interface SpendHandler {
+    val id: String
+    val name: String
+    val description: String
+    val emailSenderAddresses: List<String>
+    val androidPackageNames: List<String>
+    fun matchesNotification(notif: RawNotificationInput): Boolean
+    fun parseNotification(notif: RawNotificationInput): HandlerParseResult
+}
+
+data class CycleConfig(
+    val id: String,
+    val startDateKey: String,
+    val paydayDateKey: String,
+    val totalFunds: Long,
+    val savingsTarget: Long,
+    val isActive: Boolean,
+    val createdAt: String,
+    val updatedAt: String
+)
+
+data class EntryEvidence(
+    val id: String,
+    val entryId: String,
+    val handlerId: String,
+    val channel: EvidenceChannel,
+    val externalTxId: String?,
+    val amount: Long,
+    val merchant: String,
+    val occurredAt: String,
+    val rawSummary: String,
+    val rawPayload: String,
+    val createdAt: String
+)
+
+data class SpendingEntry(
+    val id: String,
+    val cycleId: String,
+    val handlerId: String,
+    val direction: TransactionDirection,
+    val kind: TransactionKind,
+    val status: EntryStatus,
+    val amount: Long,
+    val merchant: String,
+    val occurredAt: String,
+    val occurredDateKey: String,
+    val externalTxId: String?,
+    val userEdited: Boolean,
+    val note: String?,
+    val createdAt: String,
+    val updatedAt: String,
+    val evidences: List<EntryEvidence> = emptyList()
+)
+
+data class HandlerSignalLog(
+    val id: String,
+    val handlerId: String,
+    val channel: EvidenceChannel,
+    val outcome: String,
+    val amount: Long?,
+    val merchant: String?,
+    val reason: String?,
+    val rawSummary: String,
+    val rawPayload: String,
+    val linkedEntryId: String?,
+    val occurredAt: String,
+    val createdAt: String
+)
+
+data class RunwaySnapshot(
+    val cycleId: String,
+    val startDateKey: String,
+    val paydayDateKey: String,
+    val todayDateKey: String,
+    val totalFunds: Long,
+    val savingsTarget: Long,
+    val spendablePool: Long,
+    val totalDays: Int,
+    val daysRemainingInclToday: Int,
+    val daysAfterToday: Int,
+    val baselineDaily: Long,
+    val spentBeforeToday: Long,
+    val spentToday: Long,
+    val totalSpent: Long,
+    val todayAllowance: Long,
+    val safeToSpendToday: Long,
+    val remainingSpendable: Long,
+    val eatingIntoSavings: Long,
+    val remainingSavingsTarget: Long,
+    val deficitBeyondTotal: Long,
+    val futureDailyPace: Long,
+    val futureDailyDelta: Long,
+    val isPaydayReached: Boolean,
+    val actualSaved: Long,
+    val savingsShortfall: Long,
+    val health: RunwayHealthState
+)
