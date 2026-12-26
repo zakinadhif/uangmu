@@ -1,0 +1,27 @@
+{
+  "name": "uangmu-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "typecheck": "pnpm --filter @uangmu/shared typecheck && pnpm --filter @uangmu/worker typecheck && pnpm --filter @uangmu/mobile typecheck",
+    "test": "pnpm --filter @uangmu/shared test && pnpm --filter @uangmu/worker test && pnpm --filter @uangmu/mobile test",
+    "test:shared": "pnpm --filter @uangmu/shared test",
+    "test:worker": "pnpm --filter @uangmu/worker test",
+    "test:mobile": "pnpm --filter @uangmu/mobile test",
+    "worker:dev": "pnpm --filter @uangmu/worker dev",
+    "worker:db:migrate:local": "pnpm --filter @uangmu/worker db:migrate:local",
+    "worker:db:migrate:remote": "pnpm --filter @uangmu/worker db:migrate:remote",
+    "worker:deploy": "pnpm --filter @uangmu/worker deploy",
+    "mobile:metro": "pnpm --filter @uangmu/mobile metro",
+    "mobile:dev": "pnpm --filter @uangmu/mobile android:dev",
+    "mobile:prebuild": "pnpm --filter @uangmu/mobile android:prebuild",
+    "mobile:build:debug": "pnpm --filter @uangmu/mobile android:build:debug",
+    "mobile:build:release": "pnpm --filter @uangmu/mobile android:build:release",
+    "mobile:push:debug": "pnpm --filter @uangmu/mobile android:push:debug",
+    "mobile:devices": "pnpm --filter @uangmu/mobile android:devices",
+    "mobile:pair": "pnpm --filter @uangmu/mobile android:pair",
+    "mobile:emulator": "pnpm --filter @uangmu/mobile android:emulator",
+    "mobile:launch": "pnpm --filter @uangmu/mobile android:launch"
+  }
+}

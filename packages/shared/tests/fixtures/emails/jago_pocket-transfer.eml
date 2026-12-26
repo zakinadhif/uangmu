@@ -1,0 +1,495 @@
+From: Jago <noreply@jago.com>
+To: user@example.com
+Subject: Money moved between your Pockets
+Date: Tue, 27 Oct 2026 20:15:26 GMT
+Message-ID: <fixture-jago_pocket-transfer@finci.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+
+<!DOCTYPE html><html lang="en"><head>
+    <title>Jago Mail</title>
+    <meta charset="utf-8"/>
+    <link rel="stylesheet" href="https://maxcdn.bootstrapcdn.com/bootstrap/4.0.0/css/bootstrap.min.css" integrity="sha384-Gn5384xqQ1aoWXA+058RXPxPg6fy4IWvTNh0E263XmFcJlSAwiGgFAW/dAiS6JXm" crossorigin="anonymous"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <style>
+        @font-face {
+            font-family: 'TTCommons';
+            font-style: normal;
+            font-weight: 400;
+            src: url("https://assets.jago.com/assets/font/TTCommons-Regular.ttf") format('truetype');
+        }
+
+        @font-face {
+            font-family: 'TTCommons-DemiBold';
+            font-style: normal;
+            font-weight: 400;
+            src: url("https://assets.jago.com/assets/font/TTCommons-DemiBold.ttf") format('truetype');
+        }
+
+        html {
+            height: auto;
+            font-family: 'TTCommons', Helvetica, sans-serif !important;
+            background-color: #ffffff;
+            font-size: 15px;
+        }
+
+        body {
+            height: auto;
+            background-color: #ffffff !important;
+            font-family: 'TTCommons', Helvetica, sans-serif;
+        }
+
+        .footer-contactus {
+            text-align: center;
+            line-height: 1.5;
+            background: url('https://assets.jago.com/email/images/bg-lightgray.gif') center bottom #f5f5f5;
+            padding-bottom: 12px;
+        }
+
+        .footer-jago {
+            text-align: center;
+            max-width: 600px;
+            height: 50px;
+            background-color: #d282d6;
+            padding-top: 16px;
+            padding-bottom: 4px;
+        }
+
+        .footer-jago-netral {
+            text-align: center;
+            max-width: 600px;
+            height: auto;
+            background-color: #d282d6;
+            padding: 4px 40px 12px 40px;
+        }
+
+        .footer-ojk-lps {
+            text-align: center;
+            background-color: #d282d6;
+            max-width: 600px;
+            max-height: 50px;
+            padding-bottom: 10px;
+        }
+
+        .header-jago {
+            padding-top: 30px;
+            padding-bottom: 30px;
+            text-align: center;
+            background: url('https://assets.jago.com/email/images/bg-white.gif') center bottom #ffffff;
+            background-color: #ffffff;
+            max-width: 600px;
+        }
+
+        .header-jago img,
+        .footer-ojk-lps img {
+            max-width: 100%;
+        }
+
+        .wrapper {
+            box-sizing: border-box;
+            display: block;
+            margin: 0 auto;
+            background-color: #ffffff;
+            max-width: 600px;
+            width: 100%;
+            padding: 0;
+        }
+
+        .regular {
+            font-family: 'TTCommons', Helvetica, sans-serif !important;
+            font-size: 17px !important;
+            padding: 40px 20px 60px 20px;
+        }
+
+        .compact {
+            font-family: 'TTCommons', Helvetica, sans-serif;
+            font-size: 17px;
+            padding: 0px 20px 0px 20px;
+        }
+
+        .table-space {
+            margin: 0px 20px;
+        }
+
+        .h4 {
+            font-size: 22px;
+            padding-top: 18px;
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            font-weight: 600;
+            margin-bottom: 0;
+        }
+
+        .regular-contactus {
+            font-family: 'TTCommons', Helvetica, sans-serif !important;
+            font-size: 14px !important;
+            padding-top: 14px;
+            padding-bottom: 16px;
+        }
+
+        .h4,
+        .regular-contactus {
+            color: #808080;
+        }
+
+        .title {
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            font-weight: 600;
+            font-size: 26px !important;
+        }
+
+        .param {
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            font-weight: 600;
+            font-size: 17px !important;
+        }
+
+        .param-center {
+            text-align: center;
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            font-weight: 600;
+            font-size: 17px !important;
+        }
+
+        .info-red {
+            color: #ff0000;
+        }
+
+        .table-center {
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .main {
+            background-color: #d282d6 !important;
+            padding-top: 20px;
+            display: block;
+            margin: 0 auto !important;
+            max-width: 600px;
+            width: 100%;
+        }
+
+        .text-orange {
+            color: #fdaf27;
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            font-weight: 600;
+        }
+
+        .contactus-socmed {
+            margin-right: 10px;
+        }
+
+        .unsubscribe {
+            text-align: center;
+            font-size: 14px !important;
+        }
+
+        .text-orange a,
+        .header-jago a,
+        .contactus-socmed a {
+            color: inherit !important;
+            text-decoration: none !important;
+        }
+
+        .footer-jago-netral span {
+            font-family: 'TTCommons', Helvetica, sans-serif !important;
+            font-size: 12px !important;
+            color: #ffffff;
+        }
+
+        .gold-bg {
+            background-color: #fdaf27 !important;
+            width: 100%;
+        }
+
+        .purple-bg {
+            background-color: #d282d6 !important;
+            width: 100%;
+        }
+
+        .body img {
+            max-width: 100%;
+        }
+
+        .body a,
+        .body a:hover {
+            color: #fdaf27;
+        }
+
+        ol,
+        ul {
+            margin-left: 20px;
+        }
+
+        ol>li,
+        ul>li {
+            margin-left: 20px;
+        }
+
+        .no-spacing-bottom {
+            margin-bottom: 0;
+            padding-bottom: 0;
+        }
+
+        .no-spacing-top {
+            margin-top: 0;
+            padding-top: 0;
+        }
+
+        .transfer {
+            font-family: 'TTCommons', Helvetica, sans-serif !important;
+            font-size: 17px;
+            font-weight: normal;
+            font-stretch: normal;
+            font-style: normal;
+            letter-spacing: normal;
+            color: #000000;
+        }
+
+        .transfer-title {
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            width: auto;
+            height: 28px;
+            margin: 40px 19px 24px 20px;
+            font-size: 26px;
+            font-weight: 600;
+            text-transform: capitalize;
+            line-height: 1.08;
+        }
+
+        .transfer-paid {
+            width: auto;
+            height: 20px;
+            margin: 24px 20px;
+            font-size: 17px;
+            line-height: 1.18;
+        }
+
+        .transfer-rectangle {
+            width: 90%;
+            height: auto;
+            margin: 24px 10px;
+            padding: 16px 20px;
+            border-radius: 16px;
+            background-color: #f9f9f9;
+        }
+
+        .transfer-grey-font {
+            font-family: 'TTCommons', Helvetica, sans-serif;
+            width: 90%;
+            height: 16px;
+            margin: 4px 24px 16px 0;
+            opacity: 0.4;
+            font-size: 14px;
+        }
+
+        .transfer-table-content {
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif;
+            min-width: 95%;
+            height: auto;
+            margin: 0px 24px 4px 0;
+            font-size: 16px;
+            line-height: 1.25;
+            font-weight: 600;
+            word-wrap: break-word;
+            white-space: normal;
+        }
+
+        .transfer-table-title {
+            font-family: 'TTCommons', Helvetica, sans-serif;
+            width: auto;
+            height: auto;
+            margin: 0px 24px 8px 0;
+            font-size: 16px;
+            line-height: 1.25;
+        }
+
+        .transfer-closing {
+            margin: 24px 20px;
+            font-size: 17px;
+            line-height: 1.18;
+        }
+
+        .transfer-button {
+            width: 188px;
+            margin: 24px auto 40px auto;
+            padding: 14px 9px;
+            border-radius: 8px;
+            background-color: #fdaf27;
+            text-align: center;
+        }
+
+        .transfer-dont-miss {
+            margin: 0px 20px;
+            font-size: 17px;
+            color: #000000;
+        }
+
+        .transfer-tagline {
+            font-family: 'TTCommons-DemiBold', Helvetica, sans-serif !important;
+            margin: 8px 20px 40px;
+            font-size: 17px;
+            font-weight: 600;
+            text-align: center;
+            color: #000000;
+        }
+
+        .transfer-button-text {
+            font-size: 19px;
+            font-weight: 500;
+            line-height: 1.16;
+            letter-spacing: normal;
+            color: #000000;
+        }
+
+        .transfer-chill-image {
+            width: 130px;
+            height: 130px;
+            padding: 17px 2px 8px 1px;
+            object-fit: cover;
+        }
+
+        .transfer-bold {
+            font-weight: 600;
+            font-size: 17px;
+            color: #a605ad;
+        }
+
+        .transfer-key-column {
+            width: 30%;
+        }
+
+        .transfer-closing-line {
+            margin: auto 20px;
+            text-align: center;
+        }
+
+        .action-button {
+            min-width: 188px;
+            max-width: 260px;
+            margin: 24px auto 40px auto;
+            padding: 14px 9px;
+            border-radius: 8px;
+            background-color: #722b79;
+            text-align: center;
+        }
+
+        .action-button-text {
+            font-size: 19px;
+            font-weight: 600;
+            line-height: 1.16;
+            letter-spacing: normal;
+            color: #fff;
+        }
+
+        .check-item-green {
+            height: 20px;
+            background-image: url("https://assets.jago.com/email/images/check-item-green.png");
+            background-repeat: no-repeat;
+            background-size: 20px;
+            background-position: left center;
+            display: table;
+        }
+
+        .check-item-red {
+            height: 20px;
+            background-image: url("https://assets.jago.com/email/images/check-item-red.png");
+            background-repeat: no-repeat;
+            background-size: 20px;
+            background-position: left center;
+            display: table;
+        }
+
+        .check-item-child {
+            display: table-cell;
+            vertical-align: middle;
+            padding-left: 25px;
+        }
+
+        .closing-tagline {
+            text-align: center;
+            padding-top: 36px;
+            padding-bottom: 24px;
+        }
+
+        @media screen and (max-width: 600px) {
+            body {
+                width: 100% !important;
+                min-width: 100% !important;
+                max-width: 100% !important;
+                background-color: #fff;
+                padding: 0 !important;
+                margin: 0 !important;
+            }
+
+            u+#body {
+                width: 100vw !important;
+                max-width: 100% !important;
+            }
+
+            .main {
+                width: 100% !important;
+                min-width: 100% !important;
+                max-width: 100% !important;
+                padding: 0 !important;
+                margin: 0 !important;
+            }
+        }
+
+        @media (prefers-color-scheme: light) {
+
+            .h4,
+            .regular-contactus {
+                color: #000000 !important;
+            }
+        }
+    </style>
+</head>
+
+<body><!--[if mso]> <img width="1" height="1" src="https://www.jago.com/pixel.gif" /> <![endif]--><!--[if !mso]><!--> <img style="display:none" src="https://www.jago.com/pixel.gif" /> <!--<![endif]-->
+<div class="purple-bg">
+    <div class="main">
+        <div class="wrapper">
+            <div class="header-jago">
+                <a href="https://www.jago.com/" target="_blank" rel="noopener noreferrer"><img src="https://www.jago.com/logo.png" width="235" height="47" alt="Jago"/></a>
+            </div>
+            <div class="body">
+                <p class="regular"><span class="title">Hello JOHN DOE,</span><br/><br/>Rp100.000 has been moved from your <span class="param">Main Pocket</span> Pocket to your <span class="param">GoPay Tabungan</span> Pocket.<br/><br/>You can check the full transaction details anytime in Pocket Details in the Jago app.<br/><br/>Want to add money to your Pocket from other sources? You can top up directly using your Pocket Number or phone number:<br/><a href="https://www.jago.com/">https://www.jago.com/en/jago/support/faq/adding-money-to-jago</a></p>
+                <div class="closing-tagline">
+                    <p class="transfer-closing-line">From saving, transacting, to investing, do it all your way.</p>
+                    <p class="transfer-tagline">Enjoy managing your money with Jago, the way you want</p>
+                </div>
+            </div>
+            <div class="footer-contactus">
+                <div class="h4">Need help?</div><div class="regular-contactus">You can contact Tanya Jago at <span class="text-orange"><a href="tel:1500746">1500 746</a></span> or <span class="text-orange"><a href="mailto:tanya@jago.com">tanya@jago.com</a></span>.</div>
+                <div>
+                        <span class="contactus-socmed"><a target="_blank" rel="noopener noreferrer" href="https://www.jago.com/">
+                                <img src="https://www.jago.com/logo.png" alt="Twitter Jago" width="24" height="24"/></a></span>
+                    <span class="contactus-socmed"><a target="_blank" rel="noopener noreferrer" href="https://www.jago.com/">
+                                <img src="https://www.jago.com/logo.png" alt="Instagram Jago" width="24" height="24"/>
+                            </a></span>
+                </div>
+            </div>
+            <div class="footer-jago">
+                <div>
+                    <a href="https://www.jago.com/" target="_blank" rel="noopener noreferrer"><span class="jago-logo"><img src="https://www.jago.com/logo.png" alt="Jago Logo" width="145" height="29"/></span></a>
+                </div>
+            </div>
+            <div class="footer-jago-netral"><span>
+                        PT Bank Jago Tbk is licensed and supervised by Financial Services Authority (OJK), and also a member of LPS deposit insurance program.
+                    </span></div>
+            <div class="footer-ojk-lps">
+                <img src="https://www.jago.com/logo.png" width="103" height="43" alt="LPS"/>
+            </div>
+        </div>
+        <br/>
+    </div>
+</div>
+<div class="unsubscribe">
+    
+</div>
+
+
+
+
+</body></html>
+

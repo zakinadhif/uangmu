@@ -1,0 +1,27 @@
+{
+  "name": "@uangmu/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./idr": "./src/idr.ts",
+    "./gmail-filter": "./src/gmail-filter.ts",
+    "./handlers": "./src/handlers/index.ts",
+    "./reconcile": "./src/reconcile.ts",
+    "./runway": "./src/runway.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/setup-loader.mjs --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "postal-mime": "^4.1.4",
+    "typescript": "~6.0.3"
+  }
+}
