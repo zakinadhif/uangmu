@@ -7,6 +7,10 @@ object BankJagoHandler : SpendHandler {
     override val name: String = "Bank Jago"
     override val description: String =
         "Melacak notifikasi Android & email struk Bank Jago (QRIS, transfer, pindah kantong) dalam Bahasa Indonesia dan Inggris."
+    override val supportedChannels: Set<InputChannel> = setOf(
+        InputChannel.ANDROID_NOTIFICATION,
+        InputChannel.EMAIL
+    )
     override val emailSenderAddresses: List<String> = listOf("noreply@jago.com")
     override val androidPackageNames: List<String> = listOf(
         "com.jago.digitalBanking",

@@ -19,8 +19,11 @@ data class PairedInboxState(
     val lastSyncIso: String?,
     val gmailFilterQuery: String?,
     val lastVerificationCode: String?,
-    val hasToken: Boolean
-)
+    val hasToken: Boolean,
+    val relayEnabled: Boolean
+) {
+    val isRelayActive: Boolean get() = relayEnabled && hasToken
+}
 
 data class PullEmailsResult(
     val emails: List<RawEmailInput>,
@@ -30,11 +33,35 @@ data class PullEmailsResult(
 class WorkerApiClient(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun loadState(): PairedInboxState {
+    fun isRelayEnabled(): Boolean {
+        return if (prefs.contains(KEY_RELAY_ENABLED)) {
+            prefs.getBoolean(KEY_RELAY_ENABLED, false)
+        } else {
+            // Backward compatibility: keep already-paired installs ON; fresh installs start OFF.
+            !prefs.getString(KEY_TOKEN, null).isNullOrBlank()
+        }
+    }
+
+    fun setRelayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_RELAY_ENABLED, enabled).apply()
+    }
+
+    fun unpairInbox() {
+        prefs.edit()
+            .remove(KEY_TOKEN)
+            .remove(KEY_INBOX_ID)
+            .remove(KEY_ALIAS_EMAIL)
+            .remove(KEY_LAST_SYNC)
+            .remove(KEY_VERIF_CODE)
+            .putBoolean(KEY_RELAY_ENABLED, false)
+            .apply()
+    }
+
+    fun loadState(enabledEmailSenders: List<String> = HandlerRegistry.allEmailSenders()): PairedInboxState {
         val baseUrl = prefs.getString(KEY_BASE_URL, DEFAULT_WORKER_URL) ?: DEFAULT_WORKER_URL
         val token = prefs.getString(KEY_TOKEN, null)
         val filterQuery = GmailForwardingHelper
-            .buildGmailFilterSearchQuery(HandlerRegistry.allEmailSenders())
+            .buildGmailFilterSearchQuery(enabledEmailSenders)
             .takeIf { it.isNotBlank() }
         return PairedInboxState(
             workerBaseUrl = baseUrl,
@@ -43,7 +70,8 @@ class WorkerApiClient(context: Context) {
             lastSyncIso = prefs.getString(KEY_LAST_SYNC, null),
             gmailFilterQuery = filterQuery,
             lastVerificationCode = prefs.getString(KEY_VERIF_CODE, null),
-            hasToken = !token.isNullOrBlank()
+            hasToken = !token.isNullOrBlank(),
+            relayEnabled = isRelayEnabled()
         )
     }
 
@@ -79,13 +107,14 @@ class WorkerApiClient(context: Context) {
             val code = conn.responseCode
             val body = readBody(conn)
             if (code !in 200..299) {
-                throw IllegalStateException("Gagal menghubungkan worker (HTTP $code)")
+                throw IllegalStateException("Gagal menghubungkan email relay (HTTP $code)")
             }
             val json = JSONObject(body)
             prefs.edit()
                 .putString(KEY_TOKEN, json.getString("token"))
                 .putString(KEY_INBOX_ID, json.getString("inboxId"))
                 .putString(KEY_ALIAS_EMAIL, json.getString("aliasEmail"))
+                .putBoolean(KEY_RELAY_ENABLED, true)
                 .remove(KEY_LAST_SYNC)
                 .remove(KEY_VERIF_CODE)
                 .apply()
@@ -96,6 +125,7 @@ class WorkerApiClient(context: Context) {
     }
 
     fun pullInboxEmails(): PullEmailsResult? {
+        if (!isRelayEnabled()) return null
         val token = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
         val baseUrl = loadState().workerBaseUrl
         val lastSync = prefs.getString(KEY_LAST_SYNC, null)
@@ -192,5 +222,6 @@ class WorkerApiClient(context: Context) {
         private const val KEY_ALIAS_EMAIL = "alias_email"
         private const val KEY_LAST_SYNC = "last_sync_iso"
         private const val KEY_VERIF_CODE = "gmail_verif_code"
+        private const val KEY_RELAY_ENABLED = "email_relay_enabled"
     }
 }

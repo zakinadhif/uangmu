@@ -6,6 +6,6 @@ import app.uangmu.android.service.EmailSyncWorker
 class UangmuApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        EmailSyncWorker.schedule(this)
+        EmailSyncWorker.syncSchedule(this)
     }
 }

@@ -92,6 +92,7 @@ class IngestionRepository(private val context: Context) {
 
     @Synchronized
     fun syncEmailsFromWorker(): Int {
+        if (!workerClient.loadState().isRelayActive) return 0
         val pulled = workerClient.pullInboxEmails() ?: return 0
         val now = IdrAndWib.nowIsoUtc()
         var processed = 0

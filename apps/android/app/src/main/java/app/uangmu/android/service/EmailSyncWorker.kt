@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.uangmu.android.data.IngestionRepository
+import app.uangmu.android.data.WorkerApiClient
 import java.util.concurrent.TimeUnit
 
 class EmailSyncWorker(
@@ -17,6 +18,9 @@ class EmailSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!WorkerApiClient(applicationContext).loadState().isRelayActive) {
+            return Result.success()
+        }
         return try {
             IngestionRepository(applicationContext).syncEmailsFromWorker()
             Result.success()
@@ -37,6 +41,19 @@ class EmailSyncWorker(
                 .build()
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(WORK_NAME)
+        }
+
+        fun syncSchedule(context: Context) {
+            if (WorkerApiClient(context.applicationContext).loadState().isRelayActive) {
+                schedule(context)
+            } else {
+                cancel(context)
+            }
         }
     }
 }

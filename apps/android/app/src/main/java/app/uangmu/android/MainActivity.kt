@@ -26,8 +26,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.uangmu.android.data.IngestionRepository
+import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.RunwayEngine
+import app.uangmu.android.service.EmailSyncWorker
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualSpendSheet
 import app.uangmu.android.ui.screens.HomeScreen
@@ -90,9 +92,17 @@ private fun UangmuApp() {
         if (cycle != null) repo.db.listCycleEntriesWithEvidences(cycle.id) else emptyList()
     }
     val logs = remember(dbVersion) { repo.db.listSignalLogs(150) }
-    val jagoEnabled = remember(dbVersion) { repo.db.isHandlerEnabled("bank-jago") }
+    val enabledHandlers = remember(dbVersion) {
+        HandlerRegistry.handlers.associate { it.id to repo.db.isHandlerEnabled(it.id) }
+    }
+    val enabledEmailSenders = remember(enabledHandlers) {
+        HandlerRegistry.allEmailSendersFor(enabledHandlers.filterValues { it }.keys)
+    }
     val realityCheckEnabled = remember(dbVersion) { repo.isRealityCheckEnabled() }
-    var pairedInbox by remember { mutableStateOf(repo.workerClient.loadState()) }
+    var relayStateVersion by remember { mutableStateOf(0) }
+    val pairedInbox = remember(enabledEmailSenders, relayStateVersion) {
+        repo.workerClient.loadState(enabledEmailSenders)
+    }
 
     val selectedEntry = remember(entries, selectedEntryId) {
         selectedEntryId?.let { id -> entries.firstOrNull { it.id == id } }
@@ -106,11 +116,15 @@ private fun UangmuApp() {
     }
 
     fun syncEmails(showToast: Boolean) {
+        if (!pairedInbox.isRelayActive) {
+            refreshing = false
+            return
+        }
         scope.launch {
             syncing = true
             try {
                 withContext(Dispatchers.IO) { repo.syncEmailsFromWorker() }
-                pairedInbox = repo.workerClient.loadState()
+                relayStateVersion++
                 if (showToast) {
                     Toast.makeText(context, "Sinkronisasi email selesai", Toast.LENGTH_SHORT).show()
                 }
@@ -131,15 +145,32 @@ private fun UangmuApp() {
             pairError = null
             try {
                 val paired = withContext(Dispatchers.IO) { repo.workerClient.pairNewInbox(urlOverride) }
-                pairedInbox = paired
+                EmailSyncWorker.syncSchedule(context)
+                relayStateVersion++
                 Toast.makeText(context, "Inbox terhubung: ${paired.aliasEmail}", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                pairError = e.message ?: "Gagal terhubung ke worker"
+                pairError = e.message ?: "Gagal terhubung ke email relay"
                 Toast.makeText(context, pairError, Toast.LENGTH_SHORT).show()
             } finally {
                 pairing = false
             }
         }
+    }
+
+    fun toggleEmailRelay(enabled: Boolean) {
+        repo.workerClient.setRelayEnabled(enabled)
+        EmailSyncWorker.syncSchedule(context)
+        relayStateVersion++
+        if (enabled && repo.workerClient.loadState(enabledEmailSenders).isRelayActive) {
+            syncEmails(showToast = false)
+        }
+    }
+
+    fun unpairEmailRelay() {
+        repo.workerClient.unpairInbox()
+        EmailSyncWorker.cancel(context)
+        relayStateVersion++
+        Toast.makeText(context, "Email Relay diputuskan", Toast.LENGTH_SHORT).show()
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -155,7 +186,7 @@ private fun UangmuApp() {
     }
 
     LaunchedEffect(Unit) {
-        if (pairedInbox.hasToken) {
+        if (pairedInbox.isRelayActive) {
             syncEmails(showToast = false)
         }
     }
@@ -163,10 +194,12 @@ private fun UangmuApp() {
     if (cycle == null) {
         OnboardingScreen(
             notificationAccessEnabled = notifAccessEnabled,
+            emailRelayEnabled = pairedInbox.relayEnabled,
             aliasEmail = pairedInbox.aliasEmail,
             pairing = pairing,
             pairError = pairError,
             onRequestNotificationAccess = ::openNotificationSettings,
+            onToggleEmailRelay = ::toggleEmailRelay,
             onPairWorker = { pairInbox(null) },
             onComplete = { totalFunds, savingsTarget, paydayDateKey ->
                 repo.db.createActiveCycle(
@@ -186,8 +219,12 @@ private fun UangmuApp() {
                 entries = entries,
                 refreshing = refreshing,
                 onRefresh = {
-                    refreshing = true
-                    syncEmails(showToast = false)
+                    if (pairedInbox.isRelayActive) {
+                        refreshing = true
+                        syncEmails(showToast = false)
+                    } else {
+                        refreshing = false
+                    }
                 },
                 onOpenSettings = { screen = AppScreen.SETTINGS },
                 onOpenManualSpend = { manualSheetOpen = true },
@@ -205,7 +242,8 @@ private fun UangmuApp() {
             )
             AppScreen.SETTINGS -> SettingsScreen(
                 cycle = cycle,
-                jagoEnabled = jagoEnabled,
+                handlers = HandlerRegistry.handlers,
+                enabledHandlers = enabledHandlers,
                 realityCheckEnabled = realityCheckEnabled,
                 notificationAccessEnabled = notifAccessEnabled,
                 pairedInbox = pairedInbox,
@@ -227,7 +265,9 @@ private fun UangmuApp() {
                     UangmuRunwayWidget.refreshAll(context)
                     screen = AppScreen.HOME
                 },
-                onToggleJago = { repo.db.setHandlerEnabled("bank-jago", it) },
+                onToggleHandler = { handlerId, enabled ->
+                    repo.db.setHandlerEnabled(handlerId, enabled)
+                },
                 onToggleRealityCheck = { enabled ->
                     repo.setRealityCheckEnabled(enabled)
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -235,6 +275,8 @@ private fun UangmuApp() {
                     }
                 },
                 onOpenNotificationSettings = ::openNotificationSettings,
+                onToggleEmailRelay = ::toggleEmailRelay,
+                onUnpairEmailRelay = ::unpairEmailRelay,
                 onPairWorker = { url -> pairInbox(url) },
                 onSyncEmails = { syncEmails(showToast = true) }
             )

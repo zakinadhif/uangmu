@@ -9,16 +9,19 @@ import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.RunwayHealthState
+import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -376,5 +379,50 @@ class DomainTests {
         assertEquals("alice@example.com", idInfo?.requestingEmail)
         assertEquals("11223344", idInfo?.confirmationCode)
         assertEquals("from:(noreply@jago.com)", GmailForwardingHelper.buildGmailFilterSearchQuery(listOf("noreply@jago.com")))
+    }
+
+    @Test
+    fun checksHandlerChannelCapabilitiesAndOperationalStatus() {
+        assertEquals(
+            setOf(InputChannel.ANDROID_NOTIFICATION, InputChannel.EMAIL),
+            BankJagoHandler.supportedChannels
+        )
+        assertFalse(HandlerRegistry.isOperational(BankJagoHandler, emptySet()))
+        assertTrue(HandlerRegistry.isOperational(BankJagoHandler, setOf(InputChannel.ANDROID_NOTIFICATION)))
+        assertTrue(HandlerRegistry.isOperational(BankJagoHandler, setOf(InputChannel.EMAIL)))
+
+        assertEquals(
+            listOf("noreply@jago.com"),
+            HandlerRegistry.allEmailSendersFor(setOf("bank-jago"))
+        )
+        assertTrue(HandlerRegistry.allEmailSendersFor(emptySet()).isEmpty())
+
+        val notifOnly = object : SpendHandler {
+            override val id = "notif-only"
+            override val name = "Notif Only"
+            override val description = "Synthetic"
+            override val supportedChannels = setOf(InputChannel.ANDROID_NOTIFICATION)
+        }
+        assertTrue(HandlerRegistry.isOperational(notifOnly, setOf(InputChannel.ANDROID_NOTIFICATION)))
+        assertFalse(HandlerRegistry.isOperational(notifOnly, setOf(InputChannel.EMAIL)))
+        assertFalse(
+            notifOnly.matchesEmail(
+                RawEmailInput("1", "<1@test>", "a@example.com", toAddress = "b@example.com", receivedAt = "2026-10-30T00:00:00.000Z")
+            )
+        )
+
+        val emailOnly = object : SpendHandler {
+            override val id = "email-only"
+            override val name = "Email Only"
+            override val description = "Synthetic"
+            override val supportedChannels = setOf(InputChannel.EMAIL)
+        }
+        assertTrue(HandlerRegistry.isOperational(emailOnly, setOf(InputChannel.EMAIL)))
+        assertFalse(HandlerRegistry.isOperational(emailOnly, setOf(InputChannel.ANDROID_NOTIFICATION)))
+        assertFalse(
+            emailOnly.matchesNotification(
+                RawNotificationInput("1", "com.example", "T", "B", postedAt = "2026-10-30T00:00:00.000Z")
+            )
+        )
     }
 }

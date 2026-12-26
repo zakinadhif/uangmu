@@ -7,14 +7,29 @@ object HandlerRegistry {
         handlers.firstOrNull { it.id == id }
 
     fun findForEmail(email: RawEmailInput): SpendHandler? =
-        handlers.firstOrNull { it.matchesEmail(email) }
+        handlers.firstOrNull { InputChannel.EMAIL in it.supportedChannels && it.matchesEmail(email) }
 
     fun findForNotification(notif: RawNotificationInput): SpendHandler? =
-        handlers.firstOrNull { it.matchesNotification(notif) }
+        handlers.firstOrNull { InputChannel.ANDROID_NOTIFICATION in it.supportedChannels && it.matchesNotification(notif) }
+
+    fun isOperational(handler: SpendHandler, activeChannels: Set<InputChannel>): Boolean =
+        handler.supportedChannels.any { it in activeChannels }
 
     fun allAndroidPackages(): Set<String> =
-        handlers.flatMap { it.androidPackageNames }.toSet()
+        handlers
+            .filter { InputChannel.ANDROID_NOTIFICATION in it.supportedChannels }
+            .flatMap { it.androidPackageNames }
+            .toSet()
 
     fun allEmailSenders(): List<String> =
-        handlers.flatMap { it.emailSenderAddresses }.distinct()
+        handlers
+            .filter { InputChannel.EMAIL in it.supportedChannels }
+            .flatMap { it.emailSenderAddresses }
+            .distinct()
+
+    fun allEmailSendersFor(enabledHandlerIds: Set<String>): List<String> =
+        handlers
+            .filter { it.id in enabledHandlerIds && InputChannel.EMAIL in it.supportedChannels }
+            .flatMap { it.emailSenderAddresses }
+            .distinct()
 }

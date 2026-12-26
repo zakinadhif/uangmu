@@ -1,5 +1,10 @@
 package app.uangmu.android.domain
 
+enum class InputChannel(val labelId: String) {
+    ANDROID_NOTIFICATION("Notifikasi"),
+    EMAIL("Email")
+}
+
 enum class EvidenceChannel(val value: String) {
     ANDROID_NOTIFICATION("android_notification"),
     EMAIL("email"),
@@ -97,12 +102,15 @@ interface SpendHandler {
     val id: String
     val name: String
     val description: String
-    val emailSenderAddresses: List<String>
-    val androidPackageNames: List<String>
-    fun matchesEmail(email: RawEmailInput): Boolean
-    fun parseEmail(email: RawEmailInput): HandlerParseResult
-    fun matchesNotification(notif: RawNotificationInput): Boolean
-    fun parseNotification(notif: RawNotificationInput): HandlerParseResult
+    val supportedChannels: Set<InputChannel>
+    val emailSenderAddresses: List<String> get() = emptyList()
+    val androidPackageNames: List<String> get() = emptyList()
+    fun matchesEmail(email: RawEmailInput): Boolean = false
+    fun parseEmail(email: RawEmailInput): HandlerParseResult =
+        HandlerParseResult.Ignored("Handler tidak mendukung email")
+    fun matchesNotification(notif: RawNotificationInput): Boolean = false
+    fun parseNotification(notif: RawNotificationInput): HandlerParseResult =
+        HandlerParseResult.Ignored("Handler tidak mendukung notifikasi")
 }
 
 data class CycleConfig(

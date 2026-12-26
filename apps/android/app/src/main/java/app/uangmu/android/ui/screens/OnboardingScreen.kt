@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,10 +55,12 @@ private val DAY_PRESETS = listOf(7, 14, 21, 30)
 @Composable
 fun OnboardingScreen(
     notificationAccessEnabled: Boolean,
+    emailRelayEnabled: Boolean,
     aliasEmail: String?,
     pairing: Boolean,
     pairError: String?,
     onRequestNotificationAccess: () -> Unit,
+    onToggleEmailRelay: (Boolean) -> Unit,
     onPairWorker: () -> Unit,
     onComplete: (totalFunds: Long, savingsTarget: Long, paydayDateKey: String) -> Unit
 ) {
@@ -201,7 +204,7 @@ fun OnboardingScreen(
                 }
             } else {
                 Text(
-                    text = "Hubungkan Bank Jago",
+                    text = "Pilih saluran masukan",
                     fontSize = 28.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.8).sp,
@@ -209,7 +212,7 @@ fun OnboardingScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Opsional & bisa dilewati dulu. Uangmu menggabungkan notifikasi dan email struk tanpa meminta login bank.",
+                    text = "Opsional & bisa diubah kapan saja. Notifikasi Android sudah cukup untuk mulai offline — Email Relay bersifat opsional.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = UangmuColors.InkMuted
                 )
@@ -276,49 +279,58 @@ fun OnboardingScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Alamat Email Struk",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (aliasEmail != null) "Terhubung" else "Belum ada",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (aliasEmail != null) UangmuColors.Healthy else UangmuColors.InkSubtle
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Email Relay (Opsional)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (!emailRelayEnabled) {
+                                    Text(
+                                        text = "Tambahkan untuk menangkap struk email lewat penerusan Gmail, atau aktifkan nanti di Pengaturan.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = UangmuColors.InkMuted
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = emailRelayEnabled,
+                                onCheckedChange = onToggleEmailRelay
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (aliasEmail != null) {
-                                "Teruskan email Bank Jago ke:\n$aliasEmail"
-                            } else {
-                                "Buat alamat penerusan unik dari finci.web.id tanpa membuat akun."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = UangmuColors.InkMuted
-                        )
-                        if (pairError != null) {
+                        if (emailRelayEnabled) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = pairError,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = UangmuColors.EatingSavings
+                                text = if (aliasEmail != null) {
+                                    "Teruskan email struk ke:\n$aliasEmail"
+                                } else {
+                                    "Buat alamat penerusan unik dari finci.web.id tanpa membuat akun."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = UangmuColors.InkMuted
                             )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = onPairWorker,
-                            enabled = !pairing,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                when {
-                                    pairing -> "Menghubungkan..."
-                                    aliasEmail != null -> "Buat Alamat Baru"
-                                    else -> "Pasangkan Inbox Email"
-                                }
-                            )
+                            if (pairError != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = pairError,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = UangmuColors.EatingSavings
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = onPairWorker,
+                                enabled = !pairing,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    when {
+                                        pairing -> "Menghubungkan..."
+                                        aliasEmail != null -> "Buat Alamat Baru"
+                                        else -> "Pasangkan Email Relay"
+                                    }
+                                )
+                            }
                         }
                     }
                 }
