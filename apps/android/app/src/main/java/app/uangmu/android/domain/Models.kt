@@ -173,6 +173,15 @@ data class HandlerSignalLog(
     val createdAt: String
 )
 
+data class DiagnosticLogEntry(
+    val id: String,
+    val eventType: String,
+    val level: String,
+    val message: String,
+    val details: String?,
+    val createdAt: String
+)
+
 data class EntryOverspendImpact(
     val entryId: String,
     val overspendPortion: Long,

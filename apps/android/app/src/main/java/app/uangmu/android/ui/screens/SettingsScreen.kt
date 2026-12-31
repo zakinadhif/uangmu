@@ -78,6 +78,8 @@ fun SettingsScreen(
     realityCheckEnabled: Boolean,
     dailySummaryAutoPopupEnabled: Boolean,
     notificationAccessEnabled: Boolean,
+    listenerConnected: Boolean,
+    batteryOptIgnored: Boolean,
     pairedInbox: PairedInboxState,
     syncing: Boolean,
     onBack: () -> Unit,
@@ -88,6 +90,8 @@ fun SettingsScreen(
     onToggleRealityCheck: (Boolean) -> Unit,
     onToggleDailySummaryAutoPopup: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onRequestListenerRebind: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onToggleEmailRelay: (Boolean) -> Unit,
     onUnpairEmailRelay: () -> Unit,
     onAckGmailFilter: (signature: String) -> Unit,
@@ -300,10 +304,13 @@ fun SettingsScreen(
                             handler.supportedChannels.forEach { channel ->
                                 when (channel) {
                                     InputChannel.ANDROID_NOTIFICATION -> {
-                                        if (notificationAccessEnabled) {
-                                            StatusChip("Notifikasi · Aktif", UangmuColors.Healthy, CHIP_BG_HEALTHY)
-                                        } else {
-                                            StatusChip("Notifikasi · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
+                                        when {
+                                            notificationAccessEnabled && listenerConnected ->
+                                                StatusChip("Notifikasi · Terhubung", UangmuColors.Healthy, CHIP_BG_HEALTHY)
+                                            notificationAccessEnabled ->
+                                                StatusChip("Notifikasi · Terputus", UangmuColors.Smoothing, CHIP_BG_WARNING)
+                                            else ->
+                                                StatusChip("Notifikasi · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
                                         }
                                     }
                                     InputChannel.EMAIL -> {
@@ -358,24 +365,71 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (notificationAccessEnabled) "Aktif" else "Nonaktif",
+                            text = when {
+                                notificationAccessEnabled && listenerConnected -> "Terhubung"
+                                notificationAccessEnabled -> "Terputus"
+                                else -> "Nonaktif"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (notificationAccessEnabled) UangmuColors.Healthy else UangmuColors.Smoothing
+                            color = when {
+                                notificationAccessEnabled && listenerConnected -> UangmuColors.Healthy
+                                notificationAccessEnabled -> UangmuColors.EatingSavings
+                                else -> UangmuColors.Smoothing
+                            }
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Menangkap notifikasi transaksi secara lokal di perangkat untuk handler yang mendukung notifikasi.",
+                        text = if (notificationAccessEnabled && !listenerConnected) {
+                            "Izin aktif, tetapi sistem melepas sambungan pendengar notifikasi. Coba sambungkan ulang atau periksa pengaturan baterai."
+                        } else {
+                            "Menangkap notifikasi transaksi secara lokal di perangkat untuk handler yang mendukung notifikasi."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = UangmuColors.InkMuted
+                        color = if (notificationAccessEnabled && !listenerConnected) UangmuColors.EatingSavings else UangmuColors.InkMuted
                     )
+                    if (notificationAccessEnabled) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (batteryOptIgnored) {
+                                "Pengecualian baterai aktif"
+                            } else {
+                                "Optimasi baterai masih aktif — dapat mematikan pendengar notifikasi di latar belakang."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (batteryOptIgnored) UangmuColors.Healthy else UangmuColors.Smoothing
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = onOpenNotificationSettings,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Buka akses notifikasi sistem")
+                    }
+                    if (notificationAccessEnabled && !listenerConnected) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = onRequestListenerRebind,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = UangmuColors.Ink,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Hubungkan ulang layanan", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (notificationAccessEnabled && !batteryOptIgnored) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenBatterySettings,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Atur pengecualian baterai")
+                        }
                     }
                 }
             }
@@ -646,12 +700,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Log Sinyal & Transfer",
+                            text = "Log Sinyal & Diagnostik",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Lihat pindah kantong, uang masuk, hapus log uji, dan simulator.",
+                            text = "Lihat pindah kantong, uang masuk, log diagnostik pendengar, dan simulator.",
                             style = MaterialTheme.typography.bodySmall,
                             color = UangmuColors.InkMuted
                         )

@@ -26,6 +26,7 @@ import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.widget.UangmuRunwayWidget
 import java.util.UUID
 
@@ -53,12 +54,34 @@ class IngestionRepository(private val context: Context) {
         db.setSetting(KEY_LAST_SUMMARY_SEEN_DATE, dateKey)
     }
 
-    @Synchronized
-    fun ingestNotification(notif: RawNotificationInput) {
+    fun ingestNotification(notif: RawNotificationInput, fromCatchup: Boolean = false) = synchronized(INGEST_LOCK) {
         val handler = HandlerRegistry.findForNotification(notif) ?: return
-        if (!db.isHandlerEnabled(handler.id)) return
+        if (db.hasProcessedNotification(notif.id)) return
 
         val now = IdrAndWib.nowIsoUtc()
+        db.markNotificationProcessed(notif.id, now)
+
+        if (!db.isHandlerEnabled(handler.id)) {
+            NotificationListenerHealth.logEvent(
+                context = context,
+                eventType = "NOTIF_DROPPED",
+                level = "info",
+                message = "Notifikasi dilewati karena handler ${handler.name} nonaktif",
+                details = "handlerId=${handler.id}, pkg=${notif.packageName}"
+            )
+            return
+        }
+
+        if (fromCatchup) {
+            NotificationListenerHealth.logEvent(
+                context = context,
+                eventType = "ACTIVE_NOTIF_CATCHUP",
+                level = "info",
+                message = "Menangkap notifikasi tertinggal dari ${handler.name}",
+                details = "pkg=${notif.packageName}, postedAt=${notif.postedAt}"
+            )
+        }
+
         val result = handler.parseNotification(notif)
         when (result) {
             is HandlerParseResult.Ignored -> {
@@ -101,11 +124,10 @@ class IngestionRepository(private val context: Context) {
                 persistParsedSignal(result.signal)
             }
         }
-        UangmuRunwayWidget.refreshAll(context)
+        safeRefreshWidget()
     }
 
-    @Synchronized
-    fun syncEmailsFromWorker(): Int {
+    fun syncEmailsFromWorker(): Int = synchronized(INGEST_LOCK) {
         if (!workerClient.loadState().isRelayActive) return 0
         val pulled = workerClient.pullInboxEmails() ?: return 0
         val now = IdrAndWib.nowIsoUtc()
@@ -222,8 +244,22 @@ class IngestionRepository(private val context: Context) {
             runCatching { workerClient.ackInboxEmails(ackIds) }
         }
 
-        UangmuRunwayWidget.refreshAll(context)
+        safeRefreshWidget()
         return processed
+    }
+
+    private fun safeRefreshWidget() {
+        try {
+            UangmuRunwayWidget.refreshAll(context)
+        } catch (t: Throwable) {
+            NotificationListenerHealth.logEvent(
+                context = context,
+                eventType = "WIDGET_REFRESH_ERROR",
+                level = "error",
+                message = "Gagal memperbarui widget: ${t.javaClass.simpleName}",
+                details = t.message?.take(240)
+            )
+        }
     }
 
     private fun persistParsedSignal(signal: ParsedSignal) {
@@ -510,6 +546,7 @@ class IngestionRepository(private val context: Context) {
     }
 
     companion object {
+        private val INGEST_LOCK = Any()
         const val KEY_REALITY_CHECK = "reality_check_notif_enabled"
         const val KEY_DAILY_SUMMARY_AUTO_POPUP = "daily_summary_auto_popup_enabled"
         const val KEY_LAST_SUMMARY_SEEN_DATE = "daily_summary_last_seen_date_key"

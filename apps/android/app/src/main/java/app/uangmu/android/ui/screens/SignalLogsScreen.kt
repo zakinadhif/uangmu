@@ -1,5 +1,9 @@
 package app.uangmu.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +22,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -34,14 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ListenerDiagnostics
+import app.uangmu.android.domain.ListenerHealthSnapshot
 import app.uangmu.android.ui.theme.UangmuColors
+
+private enum class LogsTab { SIGNALS, DIAGNOSTICS }
 
 private fun outcomeColor(outcome: String): Color = when (outcome) {
     "expense" -> UangmuColors.Ink
@@ -51,17 +64,47 @@ private fun outcomeColor(outcome: String): Color = when (outcome) {
     else -> UangmuColors.Smoothing
 }
 
+private fun diagLevelColor(level: String): Color = when (level) {
+    "error" -> UangmuColors.EatingSavings
+    "warn" -> UangmuColors.Smoothing
+    else -> UangmuColors.Payday
+}
+
+private fun formatIsoWibOrDash(iso: String?): String {
+    if (iso.isNullOrBlank()) return "Belum ada"
+    return "${IdrAndWib.formatWibDateLabel(IdrAndWib.getWibDateKey(iso))} ${IdrAndWib.formatWibTime(iso)}"
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SignalLogsScreen(
     logs: List<HandlerSignalLog>,
+    diagnosticLogs: List<DiagnosticLogEntry>,
+    listenerHealth: ListenerHealthSnapshot,
     onBack: () -> Unit,
     onSimulate: (kind: String) -> Unit,
     onDeleteLog: (logId: String, deleteLinkedEntry: Boolean) -> Unit,
-    onClearAllLogs: () -> Unit
+    onClearAllLogs: () -> Unit,
+    onClearDiagnosticLogs: () -> Unit,
+    onRequestListenerRebind: () -> Unit,
+    onOpenBatterySettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    var activeTab by remember { mutableStateOf(LogsTab.SIGNALS) }
     var pendingDelete by remember { mutableStateOf<HandlerSignalLog?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
+
+    val canClearCurrent = when (activeTab) {
+        LogsTab.SIGNALS -> logs.isNotEmpty()
+        LogsTab.DIAGNOSTICS -> diagnosticLogs.isNotEmpty()
+    }
+
+    fun copyDiagnosticsReport() {
+        val report = ListenerDiagnostics.formatDiagnosticsReport(listenerHealth, diagnosticLogs)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Uangmu Diagnostics", report))
+        Toast.makeText(context, "Laporan diagnostik disalin", Toast.LENGTH_SHORT).show()
+    }
 
     Scaffold(
         containerColor = UangmuColors.Background,
@@ -74,7 +117,7 @@ fun SignalLogsScreen(
                 },
                 title = {
                     Text(
-                        text = "Log Sinyal & Transfer",
+                        text = "Log & Diagnostik",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -82,11 +125,11 @@ fun SignalLogsScreen(
                 actions = {
                     TextButton(
                         onClick = { confirmClearAll = true },
-                        enabled = logs.isNotEmpty()
+                        enabled = canClearCurrent
                     ) {
                         Text(
                             text = "Bersihkan",
-                            color = if (logs.isNotEmpty()) UangmuColors.EatingSavings else UangmuColors.InkSubtle,
+                            color = if (canClearCurrent) UangmuColors.EatingSavings else UangmuColors.InkSubtle,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -101,117 +144,283 @@ fun SignalLogsScreen(
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            item(key = "simulator") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = UangmuColors.Surface),
-                    shape = RoundedCornerShape(16.dp)
+            item(key = "tab_bar") {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Simulator Bank Jago (Uji Lokal)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                    FilterChip(
+                        selected = activeTab == LogsTab.SIGNALS,
+                        onClick = { activeTab = LogsTab.SIGNALS },
+                        label = { Text("Sinyal (${logs.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Uji parser notifikasi, penggabungan email non-timing, dan klasifikasi pindah kantong.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = UangmuColors.InkMuted
+                    )
+                    FilterChip(
+                        selected = activeTab == LogsTab.DIAGNOSTICS,
+                        onClick = { activeTab = LogsTab.DIAGNOSTICS },
+                        label = { Text("Diagnostik (${diagnosticLogs.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
                         )
-                        Spacer(Modifier.height(12.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(onClick = { onSimulate("qris_notif") }) {
-                                Text("QRIS Notif (25rb)")
-                            }
-                            OutlinedButton(onClick = { onSimulate("qris_email") }) {
-                                Text("QRIS Email (25rb)")
-                            }
-                            OutlinedButton(onClick = { onSimulate("pocket_move") }) {
-                                Text("Pindah Kantong")
-                            }
-                            OutlinedButton(onClick = { onSimulate("incoming") }) {
-                                Text("Uang Masuk")
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (activeTab == LogsTab.SIGNALS) {
+                item(key = "simulator") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = UangmuColors.Surface),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Simulator Bank Jago (Uji Lokal)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Uji parser notifikasi, penggabungan email non-timing, dan klasifikasi pindah kantong.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = UangmuColors.InkMuted
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(onClick = { onSimulate("qris_notif") }) {
+                                    Text("QRIS Notif (25rb)")
+                                }
+                                OutlinedButton(onClick = { onSimulate("qris_email") }) {
+                                    Text("QRIS Email (25rb)")
+                                }
+                                OutlinedButton(onClick = { onSimulate("pocket_move") }) {
+                                    Text("Pindah Kantong")
+                                }
+                                OutlinedButton(onClick = { onSimulate("incoming") }) {
+                                    Text("Uang Masuk")
+                                }
                             }
                         }
                     }
+                    Spacer(Modifier.height(16.dp))
                 }
-                Spacer(Modifier.height(16.dp))
-            }
 
-            if (logs.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        text = "Belum ada sinyal yang masuk.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = UangmuColors.InkMuted,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp)
-                    )
-                }
-            } else {
-                items(logs, key = { it.id }) { item ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                if (logs.isEmpty()) {
+                    item(key = "empty_signals") {
+                        Text(
+                            text = "Belum ada sinyal yang masuk.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = UangmuColors.InkMuted,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                                .padding(vertical = 32.dp)
+                        )
+                    }
+                } else {
+                    items(logs, key = { it.id }) { item ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = item.outcome.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.4.sp,
+                                            color = outcomeColor(item.outcome)
+                                        )
+                                        Text(
+                                            text = "${if (item.channel == EvidenceChannel.ANDROID_NOTIFICATION) "notif" else item.channel.value} · ${
+                                                IdrAndWib.formatWibDateLabel(IdrAndWib.getWibDateKey(item.occurredAt))
+                                            } ${IdrAndWib.formatWibTime(item.occurredAt)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = UangmuColors.InkSubtle
+                                        )
+                                    }
+                                    Spacer(Modifier.height(3.dp))
                                     Text(
-                                        text = item.outcome.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.4.sp,
-                                        color = outcomeColor(item.outcome)
+                                        text = item.rawSummary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = UangmuColors.Ink
                                     )
-                                    Text(
-                                        text = "${if (item.channel == EvidenceChannel.ANDROID_NOTIFICATION) "notif" else item.channel.value} · ${
-                                            IdrAndWib.formatWibDateLabel(IdrAndWib.getWibDateKey(item.occurredAt))
-                                        } ${IdrAndWib.formatWibTime(item.occurredAt)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = UangmuColors.InkSubtle
-                                    )
+                                    if (item.amount != null) {
+                                        Text(
+                                            text = IdrAndWib.formatIdr(item.amount) +
+                                                (item.merchant?.let { " · $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = UangmuColors.InkMuted
+                                        )
+                                    }
+                                    if (item.reason != null) {
+                                        Text(
+                                            text = item.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = UangmuColors.InkSubtle
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = item.rawSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = UangmuColors.Ink
-                                )
-                                if (item.amount != null) {
+                                TextButton(onClick = { pendingDelete = item }) {
                                     Text(
-                                        text = IdrAndWib.formatIdr(item.amount) +
-                                            (item.merchant?.let { " · $it" } ?: ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = UangmuColors.InkMuted
-                                    )
-                                }
-                                if (item.reason != null) {
-                                    Text(
-                                        text = item.reason,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = UangmuColors.InkSubtle
+                                        text = "Hapus",
+                                        color = UangmuColors.EatingSavings,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
-                            TextButton(onClick = { pendingDelete = item }) {
+                            HorizontalDivider(color = UangmuColors.Border)
+                        }
+                    }
+                }
+            } else {
+                item(key = "health_summary") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = UangmuColors.Surface),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Status Pendengar Notifikasi",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            DiagnosticStatusRow(
+                                label = "Izin notifikasi",
+                                value = if (listenerHealth.notificationAccessEnabled) "Aktif" else "Nonaktif",
+                                valueColor = if (listenerHealth.notificationAccessEnabled) UangmuColors.Healthy else UangmuColors.Smoothing
+                            )
+                            DiagnosticStatusRow(
+                                label = "Koneksi layanan",
+                                value = if (listenerHealth.listenerConnected) "Terhubung" else "Terputus",
+                                valueColor = if (listenerHealth.listenerConnected) UangmuColors.Healthy else UangmuColors.EatingSavings
+                            )
+                            DiagnosticStatusRow(
+                                label = "Pengecualian baterai",
+                                value = if (listenerHealth.batteryOptimizationIgnored) "Aktif" else "Tidak",
+                                valueColor = if (listenerHealth.batteryOptimizationIgnored) UangmuColors.Healthy else UangmuColors.Smoothing
+                            )
+                            DiagnosticStatusRow(
+                                label = "Standby bucket",
+                                value = listenerHealth.standbyBucket,
+                                valueColor = UangmuColors.InkMuted
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            HorizontalDivider(color = UangmuColors.Border)
+                            Spacer(Modifier.height(6.dp))
+                            DiagnosticStatusRow(
+                                label = "Terakhir terhubung",
+                                value = formatIsoWibOrDash(listenerHealth.lastConnectedAt),
+                                valueColor = UangmuColors.InkMuted
+                            )
+                            DiagnosticStatusRow(
+                                label = "Terakhir terputus",
+                                value = formatIsoWibOrDash(listenerHealth.lastDisconnectedAt),
+                                valueColor = UangmuColors.InkMuted
+                            )
+                            DiagnosticStatusRow(
+                                label = "Notif terakhir masuk",
+                                value = formatIsoWibOrDash(listenerHealth.lastNotifReceivedAt),
+                                valueColor = UangmuColors.InkMuted
+                            )
+                            DiagnosticStatusRow(
+                                label = "Cek kesehatan terakhir",
+                                value = formatIsoWibOrDash(listenerHealth.lastHealthCheckAt),
+                                valueColor = UangmuColors.InkMuted
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(onClick = onRequestListenerRebind) {
+                                    Text("Hubungkan ulang")
+                                }
+                                OutlinedButton(onClick = ::copyDiagnosticsReport) {
+                                    Text("Salin laporan")
+                                }
+                                if (!listenerHealth.batteryOptimizationIgnored) {
+                                    OutlinedButton(onClick = onOpenBatterySettings) {
+                                        Text("Atur baterai")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+
+                if (diagnosticLogs.isEmpty()) {
+                    item(key = "empty_diag") {
+                        Text(
+                            text = "Belum ada log diagnostik.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = UangmuColors.InkMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp)
+                        )
+                    }
+                } else {
+                    items(diagnosticLogs, key = { it.id }) { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
-                                    text = "Hapus",
-                                    color = UangmuColors.EatingSavings,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "${entry.eventType} · ${entry.level.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.4.sp,
+                                    color = diagLevelColor(entry.level)
+                                )
+                                Text(
+                                    text = "${
+                                        IdrAndWib.formatWibDateLabel(IdrAndWib.getWibDateKey(entry.createdAt))
+                                    } ${IdrAndWib.formatWibTime(entry.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = UangmuColors.InkSubtle
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = entry.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = UangmuColors.Ink
+                            )
+                            if (!entry.details.isNullOrBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = entry.details,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = UangmuColors.InkMuted
                                 )
                             }
                         }
@@ -257,9 +466,19 @@ fun SignalLogsScreen(
     if (confirmClearAll) {
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
-            title = { Text("Bersihkan semua log?") },
+            title = {
+                Text(
+                    if (activeTab == LogsTab.SIGNALS) "Bersihkan semua log?" else "Bersihkan log diagnostik?"
+                )
+            },
             text = {
-                Text("Semua riwayat log sinyal akan dihapus. Entri pengeluaran aktif di halaman utama tidak akan terhapus.")
+                Text(
+                    if (activeTab == LogsTab.SIGNALS) {
+                        "Semua riwayat log sinyal akan dihapus. Entri pengeluaran aktif di halaman utama tidak akan terhapus."
+                    } else {
+                        "Semua riwayat diagnostik pendengar notifikasi akan dihapus dari perangkat ini."
+                    }
+                )
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearAll = false }) {
@@ -270,12 +489,38 @@ fun SignalLogsScreen(
                 TextButton(
                     onClick = {
                         confirmClearAll = false
-                        onClearAllLogs()
+                        if (activeTab == LogsTab.SIGNALS) {
+                            onClearAllLogs()
+                        } else {
+                            onClearDiagnosticLogs()
+                        }
                     }
                 ) {
                     Text("Bersihkan", color = UangmuColors.EatingSavings, fontWeight = FontWeight.Bold)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticStatusRow(label: String, value: String, valueColor: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = UangmuColors.InkMuted
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor
         )
     }
 }

@@ -30,6 +30,8 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.service.EmailSyncWorker
+import app.uangmu.android.service.ListenerHealthWorker
+import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualSpendSheet
@@ -78,9 +80,11 @@ private fun UangmuApp() {
     var pairError by remember { mutableStateOf<String?>(null) }
     var syncing by remember { mutableStateOf(false) }
     var notifAccessEnabled by remember {
-        mutableStateOf(
-            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-        )
+        mutableStateOf(NotificationListenerHealth.isNotificationAccessEnabled(context))
+    }
+    val listenerConnected by NotificationListenerHealth.isConnected.collectAsState()
+    var batteryOptIgnored by remember {
+        mutableStateOf(NotificationListenerHealth.isIgnoringBatteryOptimizations(context))
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -97,6 +101,10 @@ private fun UangmuApp() {
         if (cycle != null) repo.db.listCycleEntriesWithEvidences(cycle.id) else emptyList()
     }
     val logs = remember(dbVersion) { repo.db.listSignalLogs(150) }
+    val diagnosticLogs = remember(dbVersion) { repo.db.listDiagnosticLogs(150) }
+    val listenerHealth = remember(dbVersion, notifAccessEnabled, listenerConnected, batteryOptIgnored) {
+        NotificationListenerHealth.loadSnapshot(context, notifAccessEnabled, listenerConnected, batteryOptIgnored)
+    }
     val enabledHandlers = remember(dbVersion) {
         HandlerRegistry.handlers.associate { it.id to repo.db.isHandlerEnabled(it.id) }
     }
@@ -119,6 +127,31 @@ private fun UangmuApp() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun openBatterySettings() {
+        NotificationListenerHealth.openBatteryOptimizationSettings(context)
+    }
+
+    fun requestListenerRebind() {
+        if (!NotificationListenerHealth.isNotificationAccessEnabled(context)) {
+            Toast.makeText(context, "Aktifkan akses notifikasi terlebih dahulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val requested = withContext(Dispatchers.IO) {
+                NotificationListenerHealth.requestRebindIfNeeded(
+                    context = context.applicationContext,
+                    source = "manual_ui",
+                    force = true
+                )
+            }
+            Toast.makeText(
+                context,
+                if (requested) "Permintaan sambung ulang dikirim" else "Gagal meminta sambung ulang",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     fun syncEmails(showToast: Boolean) {
@@ -183,9 +216,20 @@ private fun UangmuApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 currentTodayKey = IdrAndWib.getWibDateKey()
-                notifAccessEnabled = NotificationManagerCompat
-                    .getEnabledListenerPackages(context)
-                    .contains(context.packageName)
+                val accessNow = NotificationListenerHealth.isNotificationAccessEnabled(context)
+                notifAccessEnabled = accessNow
+                batteryOptIgnored = NotificationListenerHealth.isIgnoringBatteryOptimizations(context)
+                if (accessNow) {
+                    ListenerHealthWorker.schedule(context.applicationContext)
+                    if (!NotificationListenerHealth.isConnected.value) {
+                        scope.launch(Dispatchers.IO) {
+                            NotificationListenerHealth.requestRebindIfNeeded(
+                                context = context.applicationContext,
+                                source = "activity_resume"
+                            )
+                        }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -290,6 +334,8 @@ private fun UangmuApp() {
                 realityCheckEnabled = realityCheckEnabled,
                 dailySummaryAutoPopupEnabled = dailySummaryAutoPopupEnabled,
                 notificationAccessEnabled = notifAccessEnabled,
+                listenerConnected = listenerConnected,
+                batteryOptIgnored = batteryOptIgnored,
                 pairedInbox = pairedInbox,
                 syncing = syncing,
                 onBack = { screen = AppScreen.HOME },
@@ -315,6 +361,8 @@ private fun UangmuApp() {
                     repo.setDailySummaryAutoPopupEnabled(enabled)
                 },
                 onOpenNotificationSettings = ::openNotificationSettings,
+                onRequestListenerRebind = ::requestListenerRebind,
+                onOpenBatterySettings = ::openBatterySettings,
                 onToggleEmailRelay = ::toggleEmailRelay,
                 onUnpairEmailRelay = ::unpairEmailRelay,
                 onAckGmailFilter = { sig ->
@@ -326,6 +374,8 @@ private fun UangmuApp() {
             )
             AppScreen.LOGS -> SignalLogsScreen(
                 logs = logs,
+                diagnosticLogs = diagnosticLogs,
+                listenerHealth = listenerHealth,
                 onBack = { screen = AppScreen.SETTINGS },
                 onSimulate = { kind ->
                     scope.launch(Dispatchers.IO) { repo.simulateJagoSignal(kind) }
@@ -336,7 +386,12 @@ private fun UangmuApp() {
                 },
                 onClearAllLogs = {
                     repo.db.clearAllSignalLogs()
-                }
+                },
+                onClearDiagnosticLogs = {
+                    repo.db.clearDiagnosticLogs()
+                },
+                onRequestListenerRebind = ::requestListenerRebind,
+                onOpenBatterySettings = ::openBatterySettings
             )
         }
 

@@ -3,6 +3,7 @@ package app.uangmu.android
 import app.uangmu.android.data.PairedInboxState
 import app.uangmu.android.domain.BankJagoHandler
 import app.uangmu.android.domain.CycleConfig
+import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
@@ -11,6 +12,8 @@ import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.InputChannel
+import app.uangmu.android.domain.ListenerDiagnostics
+import app.uangmu.android.domain.ListenerHealthSnapshot
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
@@ -607,5 +610,80 @@ class DomainTests {
 
         val paused = sendersChanged.copy(relayEnabled = false)
         assertFalse(paused.isGmailFilterOutdated)
+    }
+
+    @Test
+    fun formatsListenerDiagnosticsAndThrottlingAndCatchupRules() {
+        assertEquals("LOW_MEMORY", ListenerDiagnostics.formatExitReason(3))
+        assertEquals("CRASH", ListenerDiagnostics.formatExitReason(4))
+        assertEquals("ANR", ListenerDiagnostics.formatExitReason(6))
+        assertEquals("EXCESSIVE_RESOURCE_USAGE", ListenerDiagnostics.formatExitReason(9))
+        assertEquals("USER_REQUESTED", ListenerDiagnostics.formatExitReason(10))
+        assertEquals("FREEZER", ListenerDiagnostics.formatExitReason(14))
+        assertEquals("UNKNOWN(99)", ListenerDiagnostics.formatExitReason(99))
+
+        assertEquals("error", ListenerDiagnostics.exitReasonLevel(3))
+        assertEquals("error", ListenerDiagnostics.exitReasonLevel(4))
+        assertEquals("error", ListenerDiagnostics.exitReasonLevel(6))
+        assertEquals("error", ListenerDiagnostics.exitReasonLevel(9))
+        assertEquals("warn", ListenerDiagnostics.exitReasonLevel(14))
+        assertEquals("info", ListenerDiagnostics.exitReasonLevel(10))
+        assertEquals("info", ListenerDiagnostics.exitReasonLevel(99))
+
+        assertEquals("EXEMPTED", ListenerDiagnostics.formatStandbyBucket(5))
+        assertEquals("ACTIVE", ListenerDiagnostics.formatStandbyBucket(10))
+        assertEquals("WORKING_SET", ListenerDiagnostics.formatStandbyBucket(20))
+        assertEquals("FREQUENT", ListenerDiagnostics.formatStandbyBucket(30))
+        assertEquals("RARE", ListenerDiagnostics.formatStandbyBucket(40))
+        assertEquals("RESTRICTED", ListenerDiagnostics.formatStandbyBucket(45))
+        assertEquals("NEVER", ListenerDiagnostics.formatStandbyBucket(50))
+        assertEquals("UNKNOWN(12)", ListenerDiagnostics.formatStandbyBucket(12))
+
+        // Throttling rules
+        assertFalse(ListenerDiagnostics.shouldThrottleRebind(0L, 10_000L, force = false))
+        assertTrue(ListenerDiagnostics.shouldThrottleRebind(10_000L, 20_000L, force = false))
+        assertFalse(ListenerDiagnostics.shouldThrottleRebind(10_000L, 25_000L, force = false))
+        assertFalse(ListenerDiagnostics.shouldThrottleRebind(10_000L, 12_000L, force = true))
+
+        // Catch-up rules
+        assertFalse(ListenerDiagnostics.shouldCatchUpNotification(1000L, 0L, alreadyProcessed = false))
+        assertFalse(ListenerDiagnostics.shouldCatchUpNotification(900L, 1000L, alreadyProcessed = false))
+        assertFalse(ListenerDiagnostics.shouldCatchUpNotification(1500L, 1000L, alreadyProcessed = true))
+        assertTrue(ListenerDiagnostics.shouldCatchUpNotification(1000L, 1000L, alreadyProcessed = false))
+        assertTrue(ListenerDiagnostics.shouldCatchUpNotification(1500L, 1000L, alreadyProcessed = false))
+
+        // Diagnostics report formatting
+        val snapshot = ListenerHealthSnapshot(
+            notificationAccessEnabled = true,
+            listenerConnected = false,
+            batteryOptimizationIgnored = false,
+            standbyBucket = "RARE",
+            deviceModel = "TestBrand TestPhone",
+            sdkInt = 34,
+            appVersion = "0.2.0 (2)",
+            lastConnectedAt = "2026-10-30T01:00:00.000Z",
+            lastDisconnectedAt = "2026-10-30T02:00:00.000Z",
+            lastNotifReceivedAt = "2026-10-30T01:30:00.000Z",
+            lastRebindRequestedAt = "2026-10-30T02:05:00.000Z",
+            lastHealthCheckAt = "2026-10-30T02:15:00.000Z"
+        )
+        val logs = listOf(
+            DiagnosticLogEntry(
+                id = "d1",
+                eventType = "PROCESS_EXIT",
+                level = "error",
+                message = "Proses sebelumnya berhenti: LOW_MEMORY",
+                details = "importance=125",
+                createdAt = "2026-10-30T02:01:00.000Z"
+            )
+        )
+        val report = ListenerDiagnostics.formatDiagnosticsReport(snapshot, logs)
+        assertTrue(report.contains("Uangmu Listener Diagnostics"))
+        assertTrue(report.contains("Notification access: enabled"))
+        assertTrue(report.contains("Listener connected: no"))
+        assertTrue(report.contains("Battery opt ignored: no"))
+        assertTrue(report.contains("Standby bucket: RARE"))
+        assertTrue(report.contains("PROCESS_EXIT"))
+        assertTrue(report.contains("importance=125"))
     }
 }

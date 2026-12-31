@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import app.uangmu.android.domain.CycleConfig
+import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
@@ -16,6 +17,7 @@ import app.uangmu.android.domain.TransactionKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -27,7 +29,7 @@ class UangmuDatabase private constructor(context: Context) :
     val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
 
     private fun bumpVersion() {
-        _changeVersion.value = _changeVersion.value + 1L
+        _changeVersion.update { it + 1L }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -151,6 +153,38 @@ class UangmuDatabase private constructor(context: Context) :
                 "message_id" TEXT PRIMARY KEY NOT NULL,
                 "processed_at" TEXT NOT NULL
             )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "listener_diagnostic_logs" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "event_type" TEXT NOT NULL,
+                "level" TEXT NOT NULL,
+                "message" TEXT NOT NULL,
+                "details" TEXT,
+                "created_at" TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_diag_logs_created"
+            ON "listener_diagnostic_logs" ("created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "processed_notification_ids" (
+                "notification_id" TEXT PRIMARY KEY NOT NULL,
+                "processed_at" TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_processed_notifs_at"
+            ON "processed_notification_ids" ("processed_at" DESC)
             """.trimIndent()
         )
     }
@@ -625,9 +659,100 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    fun hasProcessedNotification(notificationId: String): Boolean {
+        readableDatabase.rawQuery(
+            """SELECT 1 FROM "processed_notification_ids" WHERE "notification_id" = ? LIMIT 1""",
+            arrayOf(notificationId)
+        ).use { c ->
+            return c.moveToFirst()
+        }
+    }
+
+    fun markNotificationProcessed(
+        notificationId: String,
+        processedAt: String = IdrAndWib.nowIsoUtc(),
+        maxRows: Int = 500
+    ) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("notification_id", notificationId)
+            put("processed_at", processedAt)
+        }
+        db.insertWithOnConflict(
+            "processed_notification_ids",
+            null,
+            cv,
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+        db.execSQL(
+            """
+            DELETE FROM "processed_notification_ids"
+            WHERE "notification_id" NOT IN (
+                SELECT "notification_id" FROM "processed_notification_ids"
+                ORDER BY "processed_at" DESC
+                LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf<Any>(maxRows)
+        )
+    }
+
+    fun insertDiagnosticLog(entry: DiagnosticLogEntry, maxRows: Int = 300) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("id", entry.id)
+            put("event_type", entry.eventType)
+            put("level", entry.level)
+            put("message", entry.message)
+            put("details", entry.details)
+            put("created_at", entry.createdAt)
+        }
+        db.insertOrThrow("listener_diagnostic_logs", null, cv)
+        db.execSQL(
+            """
+            DELETE FROM "listener_diagnostic_logs"
+            WHERE "id" NOT IN (
+                SELECT "id" FROM "listener_diagnostic_logs"
+                ORDER BY "created_at" DESC
+                LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf<Any>(maxRows)
+        )
+        bumpVersion()
+    }
+
+    fun listDiagnosticLogs(limit: Int = 150): List<DiagnosticLogEntry> {
+        val out = mutableListOf<DiagnosticLogEntry>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "listener_diagnostic_logs" ORDER BY "created_at" DESC LIMIT ?""",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val detIdx = c.getColumnIndexOrThrow("details")
+                out.add(
+                    DiagnosticLogEntry(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        eventType = c.getString(c.getColumnIndexOrThrow("event_type")),
+                        level = c.getString(c.getColumnIndexOrThrow("level")),
+                        message = c.getString(c.getColumnIndexOrThrow("message")),
+                        details = if (c.isNull(detIdx)) null else c.getString(detIdx),
+                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun clearDiagnosticLogs() {
+        writableDatabase.delete("listener_diagnostic_logs", null, null)
+        bumpVersion()
+    }
+
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: UangmuDatabase? = null

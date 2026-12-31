@@ -4,13 +4,18 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import app.uangmu.android.data.IngestionRepository
+import app.uangmu.android.data.UangmuDatabase
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.RawNotificationInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -21,21 +26,88 @@ import java.util.UUID
 class UangmuNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun onCreate() {
+        super.onCreate()
+        NotificationListenerHealth.logEventAsync(
+            context = applicationContext,
+            eventType = "LISTENER_CREATED",
+            level = "info",
+            message = "Service pendengar notifikasi dibuat"
+        )
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val trackedPackages = HandlerRegistry.allAndroidPackages()
+        val activeList = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+        val trackedActive = activeList.filter { it.packageName in trackedPackages }
+        NotificationListenerHealth.markConnected(applicationContext, trackedActive.size)
+
+        if (trackedActive.isNotEmpty()) {
+            val appContext = applicationContext
+            serviceScope.launch {
+                val db = UangmuDatabase.getInstance(appContext)
+                val dedupInitMs = NotificationListenerHealth.ensureDedupInitialized(db)
+                for (sbn in trackedActive) {
+                    val notifId = buildNotificationId(sbn)
+                    val alreadyProcessed = runCatching { db.hasProcessedNotification(notifId) }.getOrDefault(false)
+                    if (ListenerDiagnostics.shouldCatchUpNotification(sbn.postTime, dedupInitMs, alreadyProcessed)) {
+                        processStatusBarNotification(sbn, fromCatchup = true)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        NotificationListenerHealth.markDisconnected(applicationContext, "onListenerDisconnected")
+        NotificationListenerHealth.requestRebindIfNeeded(
+            context = applicationContext,
+            source = "onListenerDisconnected",
+            force = true
+        )
+    }
+
+    override fun onDestroy() {
+        NotificationListenerHealth.markDisconnected(applicationContext, "onDestroy")
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        processStatusBarNotification(sbn, fromCatchup = false)
+    }
+
+    private fun buildNotificationId(sbn: StatusBarNotification): String =
+        "${sbn.key ?: UUID.randomUUID()}-${sbn.postTime}"
+
+    private fun processStatusBarNotification(sbn: StatusBarNotification?, fromCatchup: Boolean) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
         if (pkg !in HandlerRegistry.allAndroidPackages()) return
 
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+        NotificationListenerHealth.recordNotificationReceived(applicationContext, pkg)
 
-        if (title.isEmpty() && text.isEmpty() && bigText.isNullOrBlank()) return
+        val extras = sbn.notification?.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+
+        if (extras == null || (title.isEmpty() && text.isEmpty() && bigText.isNullOrBlank())) {
+            NotificationListenerHealth.logEventAsync(
+                context = applicationContext,
+                eventType = "NOTIF_DROPPED",
+                level = "warn",
+                message = "Notifikasi $pkg dilewati (judul & isi kosong)",
+                details = "pkg=$pkg, hasExtras=${extras != null}, flags=${sbn.notification?.flags ?: 0}, catchup=$fromCatchup"
+            )
+            return
+        }
 
         val input = RawNotificationInput(
-            id = "${sbn.key ?: UUID.randomUUID()}-${sbn.postTime}",
+            id = buildNotificationId(sbn),
             packageName = pkg,
             title = title,
             text = text,
@@ -44,9 +116,21 @@ class UangmuNotificationListenerService : NotificationListenerService() {
             postedAt = IdrAndWib.formatIsoUtc(sbn.postTime)
         )
 
-        val repo = IngestionRepository(applicationContext)
+        val appContext = applicationContext
         serviceScope.launch {
-            runCatching { repo.ingestNotification(input) }
+            withContext(NonCancellable) {
+                try {
+                    IngestionRepository(appContext).ingestNotification(input, fromCatchup = fromCatchup)
+                } catch (t: Throwable) {
+                    NotificationListenerHealth.logEvent(
+                        context = appContext,
+                        eventType = "INGEST_ERROR",
+                        level = "error",
+                        message = "Gagal memproses notifikasi $pkg: ${t.javaClass.simpleName}",
+                        details = "pkg=$pkg, catchup=$fromCatchup, err=${t.message?.take(240)}"
+                    )
+                }
+            }
         }
     }
 }

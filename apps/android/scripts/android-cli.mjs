@@ -312,7 +312,7 @@ function runLogs(flags) {
   if (flags.includes("--live")) {
     runAdb(
       adbBin,
-      ["-s", serial, "logcat", "-v", "time", "AndroidRuntime:E", "System.err:W", "*:S"],
+      ["-s", serial, "logcat", "-v", "time", "UangmuListener:I", "AndroidRuntime:E", "System.err:W", "*:S"],
       { inherit: true }
     );
     return;
@@ -321,6 +321,10 @@ function runLogs(flags) {
   runAdb(adbBin, ["-s", serial, "logcat", "-d", "-b", "crash"], { inherit: true });
   console.log("--- Recent AndroidRuntime Errors ---");
   runAdb(adbBin, ["-s", serial, "logcat", "-d", "-t", "50", "-s", "AndroidRuntime:E"], {
+    inherit: true,
+  });
+  console.log("--- Recent UangmuListener Logs ---");
+  runAdb(adbBin, ["-s", serial, "logcat", "-d", "-t", "80", "-s", "UangmuListener:I"], {
     inherit: true,
   });
 }
