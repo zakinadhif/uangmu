@@ -30,6 +30,7 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.service.EmailSyncWorker
+import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualSpendSheet
 import app.uangmu.android.ui.screens.HomeScreen
@@ -42,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +69,9 @@ private fun UangmuApp() {
 
     var screen by remember { mutableStateOf(AppScreen.HOME) }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
+    var selectedSummaryDateKey by remember { mutableStateOf<String?>(null) }
+    var summaryIsAutoPopup by remember { mutableStateOf(false) }
+    var currentTodayKey by remember { mutableStateOf(IdrAndWib.getWibDateKey()) }
     var manualSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf(false) }
@@ -99,6 +104,7 @@ private fun UangmuApp() {
         HandlerRegistry.allEmailSendersFor(enabledHandlers.filterValues { it }.keys)
     }
     val realityCheckEnabled = remember(dbVersion) { repo.isRealityCheckEnabled() }
+    val dailySummaryAutoPopupEnabled = remember(dbVersion) { repo.isDailySummaryAutoPopupEnabled() }
     var relayStateVersion by remember { mutableStateOf(0) }
     val pairedInbox = remember(enabledEmailSenders, relayStateVersion) {
         repo.workerClient.loadState(enabledEmailSenders)
@@ -176,6 +182,7 @@ private fun UangmuApp() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                currentTodayKey = IdrAndWib.getWibDateKey()
                 notifAccessEnabled = NotificationManagerCompat
                     .getEnabledListenerPackages(context)
                     .contains(context.packageName)
@@ -201,21 +208,62 @@ private fun UangmuApp() {
             onRequestNotificationAccess = ::openNotificationSettings,
             onToggleEmailRelay = ::toggleEmailRelay,
             onPairWorker = { pairInbox(null) },
-            onComplete = { totalFunds, savingsTarget, paydayDateKey ->
+            onComplete = { totalFunds, dailyTarget, savingsTarget, targetDateKey ->
                 repo.db.createActiveCycle(
                     id = UUID.randomUUID().toString(),
-                    startDateKey = IdrAndWib.getWibDateKey(),
-                    paydayDateKey = paydayDateKey,
+                    startDateKey = currentTodayKey,
+                    targetDateKey = targetDateKey,
                     totalFunds = totalFunds,
+                    dailyTarget = dailyTarget,
                     savingsTarget = savingsTarget
                 )
                 UangmuRunwayWidget.refreshAll(context)
             }
         )
     } else {
+        val snapshot = remember(cycle, entries, currentTodayKey) {
+            RunwayEngine.computeRunwaySnapshot(cycle, entries, currentTodayKey)
+        }
+
+        LaunchedEffect(cycle.id, currentTodayKey, dailySummaryAutoPopupEnabled, screen) {
+            if (screen == AppScreen.HOME && dailySummaryAutoPopupEnabled) {
+                if (repo.getLastDailySummarySeenDate() != currentTodayKey) {
+                    val candidateKey = if (currentTodayKey <= cycle.targetDateKey) {
+                        IdrAndWib.addWibDays(currentTodayKey, -1)
+                    } else {
+                        IdrAndWib.addWibDays(cycle.targetDateKey, -1)
+                    }
+                    if (candidateKey >= cycle.startDateKey && snapshot.dailySummaries[candidateKey] != null) {
+                        selectedSummaryDateKey = candidateKey
+                        summaryIsAutoPopup = true
+                        repo.setLastDailySummarySeenDate(currentTodayKey)
+                    }
+                }
+            }
+        }
+
+        fun startFreshCycleFromCurrent() {
+            val prevDuration = max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
+            val nextTarget = IdrAndWib.addWibDays(currentTodayKey, prevDuration)
+            val derivedSavings = RunwayEngine.computeDerivedSavingsTarget(
+                totalFunds = cycle.totalFunds,
+                dailyTarget = cycle.dailyTarget,
+                totalDays = prevDuration
+            )
+            repo.db.createActiveCycle(
+                id = UUID.randomUUID().toString(),
+                startDateKey = currentTodayKey,
+                targetDateKey = nextTarget,
+                totalFunds = cycle.totalFunds,
+                dailyTarget = cycle.dailyTarget,
+                savingsTarget = derivedSavings
+            )
+            UangmuRunwayWidget.refreshAll(context)
+        }
+
         when (screen) {
             AppScreen.HOME -> HomeScreen(
-                snapshot = RunwayEngine.computeRunwaySnapshot(cycle, entries),
+                snapshot = snapshot,
                 entries = entries,
                 refreshing = refreshing,
                 onRefresh = {
@@ -229,40 +277,29 @@ private fun UangmuApp() {
                 onOpenSettings = { screen = AppScreen.SETTINGS },
                 onOpenManualSpend = { manualSheetOpen = true },
                 onSelectEntry = { selectedEntryId = it.id },
-                onStartNewCycle = {
-                    repo.db.createActiveCycle(
-                        id = UUID.randomUUID().toString(),
-                        startDateKey = IdrAndWib.getWibDateKey(),
-                        paydayDateKey = IdrAndWib.addWibDays(IdrAndWib.getWibDateKey(), 30),
-                        totalFunds = cycle.totalFunds,
-                        savingsTarget = cycle.savingsTarget
-                    )
-                    UangmuRunwayWidget.refreshAll(context)
-                }
+                onSelectDateHeader = { dateKey ->
+                    selectedSummaryDateKey = dateKey
+                    summaryIsAutoPopup = false
+                },
+                onStartNewCycle = ::startFreshCycleFromCurrent
             )
             AppScreen.SETTINGS -> SettingsScreen(
                 cycle = cycle,
                 handlers = HandlerRegistry.handlers,
                 enabledHandlers = enabledHandlers,
                 realityCheckEnabled = realityCheckEnabled,
+                dailySummaryAutoPopupEnabled = dailySummaryAutoPopupEnabled,
                 notificationAccessEnabled = notifAccessEnabled,
                 pairedInbox = pairedInbox,
                 syncing = syncing,
                 onBack = { screen = AppScreen.HOME },
                 onOpenSignalLogs = { screen = AppScreen.LOGS },
-                onSaveCycle = { total, target, payday ->
-                    repo.db.updateCycle(cycle.id, payday, total, target)
+                onSaveCycle = { total, daily, target, targetDate ->
+                    repo.db.updateCycle(cycle.id, targetDate, total, daily, target)
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onStartFreshCycle = {
-                    repo.db.createActiveCycle(
-                        id = UUID.randomUUID().toString(),
-                        startDateKey = IdrAndWib.getWibDateKey(),
-                        paydayDateKey = IdrAndWib.addWibDays(IdrAndWib.getWibDateKey(), 30),
-                        totalFunds = cycle.totalFunds,
-                        savingsTarget = cycle.savingsTarget
-                    )
-                    UangmuRunwayWidget.refreshAll(context)
+                    startFreshCycleFromCurrent()
                     screen = AppScreen.HOME
                 },
                 onToggleHandler = { handlerId, enabled ->
@@ -273,6 +310,9 @@ private fun UangmuApp() {
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                },
+                onToggleDailySummaryAutoPopup = { enabled ->
+                    repo.setDailySummaryAutoPopupEnabled(enabled)
                 },
                 onOpenNotificationSettings = ::openNotificationSettings,
                 onToggleEmailRelay = ::toggleEmailRelay,
@@ -312,7 +352,7 @@ private fun UangmuApp() {
         if (selectedEntry != null) {
             EntryDetailSheet(
                 entry = selectedEntry,
-                paydayDateKey = cycle.paydayDateKey,
+                impact = snapshot.entryImpacts[selectedEntry.id],
                 onDismiss = { selectedEntryId = null },
                 onToggleDispute = { id, status ->
                     repo.db.setEntryStatus(id, status)
@@ -331,6 +371,17 @@ private fun UangmuApp() {
                     selectedEntryId = null
                     UangmuRunwayWidget.refreshAll(context)
                 }
+            )
+        }
+
+        val selectedSummary = selectedSummaryDateKey?.let { snapshot.dailySummaries[it] }
+        if (selectedSummary != null) {
+            DailySummarySheet(
+                summary = selectedSummary,
+                snapshot = snapshot,
+                dayEntries = entries.filter { it.occurredDateKey == selectedSummary.dateKey },
+                isAutoPopup = summaryIsAutoPopup,
+                onDismiss = { selectedSummaryDateKey = null }
             )
         }
     }

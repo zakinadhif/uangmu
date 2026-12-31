@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import kotlin.math.max
+import kotlin.math.roundToLong
+
 class UangmuDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
@@ -50,6 +53,7 @@ class UangmuDatabase private constructor(context: Context) :
                 "start_date_key" TEXT NOT NULL,
                 "payday_date_key" TEXT NOT NULL,
                 "total_funds" INTEGER NOT NULL,
+                "daily_target" INTEGER NOT NULL DEFAULT 0,
                 "savings_target" INTEGER NOT NULL,
                 "is_active" INTEGER NOT NULL DEFAULT 1,
                 "created_at" TEXT NOT NULL,
@@ -153,6 +157,21 @@ class UangmuDatabase private constructor(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 3) {
+            var hasDailyTarget = false
+            db.rawQuery("""PRAGMA table_info("cycles")""", null).use { c ->
+                val nameIdx = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0 && c.getString(nameIdx) == "daily_target") {
+                        hasDailyTarget = true
+                        break
+                    }
+                }
+            }
+            if (!hasDailyTarget) {
+                db.execSQL("""ALTER TABLE "cycles" ADD COLUMN "daily_target" INTEGER NOT NULL DEFAULT 0""")
+            }
+        }
     }
 
     fun hasProcessedEmail(messageId: String): Boolean {
@@ -226,12 +245,27 @@ class UangmuDatabase private constructor(context: Context) :
             null
         ).use { c ->
             if (!c.moveToFirst()) return null
+            val startDateKey = c.getString(c.getColumnIndexOrThrow("start_date_key"))
+            val targetDateKey = c.getString(c.getColumnIndexOrThrow("payday_date_key"))
+            val totalFunds = c.getLong(c.getColumnIndexOrThrow("total_funds"))
+            val savingsTarget = c.getLong(c.getColumnIndexOrThrow("savings_target"))
+            val dailyTargetIdx = c.getColumnIndex("daily_target")
+            val storedDailyTarget = if (dailyTargetIdx >= 0 && !c.isNull(dailyTargetIdx)) {
+                c.getLong(dailyTargetIdx)
+            } else 0L
+            val totalDays = max(1, IdrAndWib.diffWibDays(startDateKey, targetDateKey))
+            val effectiveDailyTarget = if (storedDailyTarget > 0L) {
+                storedDailyTarget
+            } else {
+                max(0L, ((totalFunds - savingsTarget).toDouble() / totalDays.toDouble()).roundToLong())
+            }
             return CycleConfig(
                 id = c.getString(c.getColumnIndexOrThrow("id")),
-                startDateKey = c.getString(c.getColumnIndexOrThrow("start_date_key")),
-                paydayDateKey = c.getString(c.getColumnIndexOrThrow("payday_date_key")),
-                totalFunds = c.getLong(c.getColumnIndexOrThrow("total_funds")),
-                savingsTarget = c.getLong(c.getColumnIndexOrThrow("savings_target")),
+                startDateKey = startDateKey,
+                targetDateKey = targetDateKey,
+                totalFunds = totalFunds,
+                dailyTarget = effectiveDailyTarget,
+                savingsTarget = savingsTarget,
                 isActive = c.getInt(c.getColumnIndexOrThrow("is_active")) == 1,
                 createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
                 updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
@@ -242,8 +276,9 @@ class UangmuDatabase private constructor(context: Context) :
     fun createActiveCycle(
         id: String,
         startDateKey: String,
-        paydayDateKey: String,
+        targetDateKey: String,
         totalFunds: Long,
+        dailyTarget: Long,
         savingsTarget: Long
     ): CycleConfig {
         val now = IdrAndWib.nowIsoUtc()
@@ -258,8 +293,9 @@ class UangmuDatabase private constructor(context: Context) :
             val cv = ContentValues().apply {
                 put("id", id)
                 put("start_date_key", startDateKey)
-                put("payday_date_key", paydayDateKey)
+                put("payday_date_key", targetDateKey)
                 put("total_funds", totalFunds)
+                put("daily_target", dailyTarget)
                 put("savings_target", savingsTarget)
                 put("is_active", 1)
                 put("created_at", now)
@@ -271,13 +307,20 @@ class UangmuDatabase private constructor(context: Context) :
             db.endTransaction()
         }
         bumpVersion()
-        return CycleConfig(id, startDateKey, paydayDateKey, totalFunds, savingsTarget, true, now, now)
+        return CycleConfig(id, startDateKey, targetDateKey, totalFunds, dailyTarget, savingsTarget, true, now, now)
     }
 
-    fun updateCycle(cycleId: String, paydayDateKey: String, totalFunds: Long, savingsTarget: Long) {
+    fun updateCycle(
+        cycleId: String,
+        targetDateKey: String,
+        totalFunds: Long,
+        dailyTarget: Long,
+        savingsTarget: Long
+    ) {
         val cv = ContentValues().apply {
-            put("payday_date_key", paydayDateKey)
+            put("payday_date_key", targetDateKey)
             put("total_funds", totalFunds)
+            put("daily_target", dailyTarget)
             put("savings_target", savingsTarget)
             put("updated_at", IdrAndWib.nowIsoUtc())
         }
@@ -584,7 +627,7 @@ class UangmuDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: UangmuDatabase? = null

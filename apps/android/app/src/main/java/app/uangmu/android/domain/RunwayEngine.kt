@@ -1,91 +1,218 @@
 package app.uangmu.android.domain
 
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
 object RunwayEngine {
+    fun computeDerivedSavingsTarget(totalFunds: Long, dailyTarget: Long, totalDays: Int): Long {
+        val safeDays = max(1, totalDays)
+        val safeTotal = max(0L, totalFunds)
+        val safeDaily = max(0L, dailyTarget)
+        return max(0L, safeTotal - safeDaily * safeDays)
+    }
+
     fun computeRunwaySnapshot(
         cycle: CycleConfig,
         entries: List<SpendingEntry>,
         todayDateKey: String = IdrAndWib.getWibDateKey()
     ): RunwaySnapshot {
-        val spendablePool = max(0L, cycle.totalFunds - cycle.savingsTarget)
-        val totalDays = max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.paydayDateKey))
-        val baselineDaily = (spendablePool.toDouble() / totalDays.toDouble()).roundToLong()
+        val totalDays = max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
+        val effectiveDailyTarget = if (cycle.dailyTarget > 0L) {
+            cycle.dailyTarget
+        } else {
+            (max(0L, cycle.totalFunds - cycle.savingsTarget).toDouble() / totalDays.toDouble()).roundToLong()
+        }
+        val plannedSavings = computeDerivedSavingsTarget(cycle.totalFunds, effectiveDailyTarget, totalDays)
+        val plannedSpendable = max(0L, cycle.totalFunds - plannedSavings)
 
+        val activeExpenses = entries.filter {
+            it.cycleId == cycle.id &&
+                it.kind == TransactionKind.EXPENSE &&
+                it.status == EntryStatus.ACTIVE
+        }
+
+        var preStartSpent = 0L
         var spentBeforeToday = 0L
         var spentToday = 0L
         var totalSpent = 0L
 
-        for (entry in entries) {
-            if (entry.cycleId != cycle.id) continue
-            if (entry.kind != TransactionKind.EXPENSE) continue
-            if (entry.status != EntryStatus.ACTIVE) continue
+        for (entry in activeExpenses) {
             totalSpent += entry.amount
+            if (entry.occurredDateKey < cycle.startDateKey) {
+                preStartSpent += entry.amount
+            }
             when {
                 entry.occurredDateKey < todayDateKey -> spentBeforeToday += entry.amount
                 entry.occurredDateKey == todayDateKey -> spentToday += entry.amount
             }
         }
 
-        val remainingSpendable = spendablePool - totalSpent
-        val eatingIntoSavings = if (remainingSpendable < 0L) {
-            min(cycle.savingsTarget, abs(remainingSpendable))
-        } else 0L
-        val remainingSavingsTarget = max(0L, cycle.savingsTarget - eatingIntoSavings)
-        val deficitBeyondTotal = max(0L, totalSpent - cycle.totalFunds)
-        val actualSaved = max(0L, cycle.totalFunds - totalSpent)
-        val savingsShortfall = max(0L, cycle.savingsTarget - actualSaved)
-        val isPaydayReached = todayDateKey >= cycle.paydayDateKey
+        var remainingFunds = cycle.totalFunds - preStartSpent
+        var savingsBuffer = if (remainingFunds <= 0L) {
+            0L
+        } else {
+            min(remainingFunds, max(0L, plannedSavings - preStartSpent))
+        }
 
-        if (isPaydayReached) {
+        val isTargetDateReached = todayDateKey >= cycle.targetDateKey
+        val lastSimDate = if (isTargetDateReached) {
+            val dayBeforeTarget = IdrAndWib.addWibDays(cycle.targetDateKey, -1)
+            if (dayBeforeTarget < cycle.startDateKey) cycle.startDateKey else dayBeforeTarget
+        } else {
+            if (todayDateKey < cycle.startDateKey) cycle.startDateKey else todayDateKey
+        }
+
+        val expensesByDate = activeExpenses
+            .filter { it.occurredDateKey >= cycle.startDateKey && it.occurredDateKey <= lastSimDate }
+            .groupBy { it.occurredDateKey }
+            .mapValues { (_, list) ->
+                list.sortedWith(compareBy<SpendingEntry>({ it.occurredAt }, { it.createdAt }, { it.id }))
+            }
+
+        val daySummaries = linkedMapOf<String, DayRunwaySummary>()
+        val entryImpacts = linkedMapOf<String, EntryOverspendImpact>()
+
+        var dayKey = cycle.startDateKey
+        while (dayKey <= lastSimDate) {
+            val daysRemainingInclDay = max(1, IdrAndWib.diffWibDays(dayKey, cycle.targetDateKey))
+            val daysAfterDay = max(0, daysRemainingInclDay - 1)
+            val spendableAtStartOfDay = max(0L, remainingFunds - savingsBuffer)
+            val startingAllowance = (spendableAtStartOfDay.toDouble() / daysRemainingInclDay.toDouble()).roundToLong()
+            val savingsBufferBefore = savingsBuffer
+
+            val dayEntries = expensesByDate[dayKey].orEmpty()
+            var cumulativeSpent = 0L
+            var runningSavings = savingsBuffer
+
+            for (entry in dayEntries) {
+                val prev = cumulativeSpent
+                cumulativeSpent += entry.amount
+                val overspendPortion = max(0L, cumulativeSpent - max(startingAllowance, prev))
+                if (overspendPortion > 0L) {
+                    val absorbed = min(runningSavings, overspendPortion)
+                    runningSavings -= absorbed
+                    val hit = overspendPortion - absorbed
+                    val dailyHit = if (hit > 0L && daysAfterDay > 0) {
+                        (hit.toDouble() / daysAfterDay.toDouble()).roundToLong()
+                    } else 0L
+                    entryImpacts[entry.id] = EntryOverspendImpact(
+                        entryId = entry.id,
+                        overspendPortion = overspendPortion,
+                        absorbedBySavings = absorbed,
+                        futureAllowanceHit = hit,
+                        dailyAllowanceHit = dailyHit
+                    )
+                } else {
+                    entryImpacts[entry.id] = EntryOverspendImpact(
+                        entryId = entry.id,
+                        overspendPortion = 0L,
+                        absorbedBySavings = 0L,
+                        futureAllowanceHit = 0L,
+                        dailyAllowanceHit = 0L
+                    )
+                }
+            }
+
+            val spent = cumulativeSpent
+            val underspendRollover = max(0L, startingAllowance - spent)
+            val overspendTotal = max(0L, spent - startingAllowance)
+            val absorbedBySavings = savingsBufferBefore - runningSavings
+            val futureAllowanceHit = overspendTotal - absorbedBySavings
+
+            savingsBuffer = runningSavings
+            remainingFunds -= spent
+
+            val nextDayAllowance = if (daysAfterDay > 0) {
+                (max(0L, remainingFunds - savingsBuffer).toDouble() / daysAfterDay.toDouble()).roundToLong()
+            } else 0L
+
+            val dailyPaceDelta = when {
+                daysAfterDay <= 0 -> 0L
+                underspendRollover > 0L -> (underspendRollover.toDouble() / daysAfterDay.toDouble()).roundToLong()
+                futureAllowanceHit > 0L -> -(futureAllowanceHit.toDouble() / daysAfterDay.toDouble()).roundToLong()
+                else -> 0L
+            }
+
+            daySummaries[dayKey] = DayRunwaySummary(
+                dateKey = dayKey,
+                daysRemainingInclDay = daysRemainingInclDay,
+                daysAfterDay = daysAfterDay,
+                startingAllowance = startingAllowance,
+                spent = spent,
+                transactionCount = dayEntries.size,
+                underspendRollover = underspendRollover,
+                overspendTotal = overspendTotal,
+                absorbedBySavings = absorbedBySavings,
+                futureAllowanceHit = futureAllowanceHit,
+                dailyPaceDelta = dailyPaceDelta,
+                savingsBufferBefore = savingsBufferBefore,
+                savingsBufferAfter = savingsBuffer,
+                remainingFundsAfter = remainingFunds,
+                nextDayAllowance = nextDayAllowance
+            )
+
+            dayKey = IdrAndWib.addWibDays(dayKey, 1)
+        }
+
+        val actualSaved = max(0L, cycle.totalFunds - totalSpent)
+        val savingsShortfall = max(0L, plannedSavings - actualSaved)
+        val deficitBeyondTotal = max(0L, totalSpent - cycle.totalFunds)
+
+        if (isTargetDateReached) {
             return RunwaySnapshot(
                 cycleId = cycle.id,
                 startDateKey = cycle.startDateKey,
-                paydayDateKey = cycle.paydayDateKey,
+                targetDateKey = cycle.targetDateKey,
                 todayDateKey = todayDateKey,
                 totalFunds = cycle.totalFunds,
-                savingsTarget = cycle.savingsTarget,
-                spendablePool = spendablePool,
+                dailyTarget = effectiveDailyTarget,
+                savingsTarget = plannedSavings,
+                spendablePool = plannedSpendable,
                 totalDays = totalDays,
                 daysRemainingInclToday = 0,
                 daysAfterToday = 0,
-                baselineDaily = baselineDaily,
                 spentBeforeToday = spentBeforeToday,
                 spentToday = spentToday,
                 totalSpent = totalSpent,
                 todayAllowance = 0L,
                 safeToSpendToday = 0L,
-                remainingSpendable = remainingSpendable,
-                eatingIntoSavings = eatingIntoSavings,
-                remainingSavingsTarget = remainingSavingsTarget,
+                remainingFunds = cycle.totalFunds - totalSpent,
+                remainingSpendable = max(0L, (cycle.totalFunds - totalSpent) - savingsBuffer),
+                eatingIntoSavings = plannedSavings - savingsBuffer,
+                remainingSavingsTarget = savingsBuffer,
                 deficitBeyondTotal = deficitBeyondTotal,
+                todayAbsorbedBySavings = 0L,
+                todayFutureAllowanceHit = 0L,
                 futureDailyPace = 0L,
-                futureDailyDelta = -baselineDaily,
-                isPaydayReached = true,
+                futureDailyDelta = -effectiveDailyTarget,
+                isTargetDateReached = true,
                 actualSaved = actualSaved,
                 savingsShortfall = savingsShortfall,
-                health = RunwayHealthState.PAYDAY
+                health = RunwayHealthState.TARGET_REACHED,
+                dailySummaries = daySummaries,
+                entryImpacts = entryImpacts
             )
         }
 
-        val daysRemainingInclToday = max(1, IdrAndWib.diffWibDays(todayDateKey, cycle.paydayDateKey))
-        val daysAfterToday = max(0, daysRemainingInclToday - 1)
-        val todayAllowance = max(
-            0L,
-            ((spendablePool - spentBeforeToday).toDouble() / daysRemainingInclToday.toDouble()).roundToLong()
-        )
-        val safeToSpendToday = todayAllowance - spentToday
-        val futureDailyPace = if (daysAfterToday > 0) {
-            max(0L, (max(0L, remainingSpendable).toDouble() / daysAfterToday.toDouble()).roundToLong())
-        } else 0L
-        val futureDailyDelta = futureDailyPace - baselineDaily
+        val todaySummary = daySummaries[todayDateKey] ?: daySummaries[lastSimDate]!!
+        val daysRemainingInclToday = todaySummary.daysRemainingInclDay
+        val daysAfterToday = todaySummary.daysAfterDay
+        val todayAllowance = todaySummary.startingAllowance
+        val safeToSpendToday = todayAllowance - todaySummary.spent
+        val futureDailyPace = todaySummary.nextDayAllowance
+        val futureDailyDelta = futureDailyPace - effectiveDailyTarget
+        val finalRemainingFunds = todaySummary.remainingFundsAfter
+        val finalRemainingSavings = todaySummary.savingsBufferAfter
+        val eatingIntoSavings = plannedSavings - finalRemainingSavings
+        val remainingSpendable = max(0L, finalRemainingFunds - finalRemainingSavings)
+        val todayAbsorbedBySavings = todaySummary.absorbedBySavings
+        val todayFutureAllowanceHit = todaySummary.futureAllowanceHit
 
         val health = when {
-            eatingIntoSavings > 0L -> RunwayHealthState.EATING_SAVINGS
-            safeToSpendToday < 0L || (daysAfterToday > 0 && futureDailyDelta < -(baselineDaily * 0.05).roundToLong()) ->
+            deficitBeyondTotal > 0L || todayFutureAllowanceHit > 0L || finalRemainingFunds <= 0L ->
+                RunwayHealthState.EATING_SAVINGS
+            todayAbsorbedBySavings > 0L || safeToSpendToday < 0L || (daysAfterToday > 0 && futureDailyPace < effectiveDailyTarget) ->
                 RunwayHealthState.SMOOTHING
             else -> RunwayHealthState.HEALTHY
         }
@@ -93,35 +220,35 @@ object RunwayEngine {
         return RunwaySnapshot(
             cycleId = cycle.id,
             startDateKey = cycle.startDateKey,
-            paydayDateKey = cycle.paydayDateKey,
+            targetDateKey = cycle.targetDateKey,
             todayDateKey = todayDateKey,
             totalFunds = cycle.totalFunds,
-            savingsTarget = cycle.savingsTarget,
-            spendablePool = spendablePool,
+            dailyTarget = effectiveDailyTarget,
+            savingsTarget = plannedSavings,
+            spendablePool = plannedSpendable,
             totalDays = totalDays,
             daysRemainingInclToday = daysRemainingInclToday,
             daysAfterToday = daysAfterToday,
-            baselineDaily = baselineDaily,
             spentBeforeToday = spentBeforeToday,
             spentToday = spentToday,
             totalSpent = totalSpent,
             todayAllowance = todayAllowance,
             safeToSpendToday = safeToSpendToday,
+            remainingFunds = finalRemainingFunds,
             remainingSpendable = remainingSpendable,
             eatingIntoSavings = eatingIntoSavings,
-            remainingSavingsTarget = remainingSavingsTarget,
+            remainingSavingsTarget = finalRemainingSavings,
             deficitBeyondTotal = deficitBeyondTotal,
+            todayAbsorbedBySavings = todayAbsorbedBySavings,
+            todayFutureAllowanceHit = todayFutureAllowanceHit,
             futureDailyPace = futureDailyPace,
             futureDailyDelta = futureDailyDelta,
-            isPaydayReached = false,
+            isTargetDateReached = false,
             actualSaved = actualSaved,
             savingsShortfall = savingsShortfall,
-            health = health
+            health = health,
+            dailySummaries = daySummaries,
+            entryImpacts = entryImpacts
         )
-    }
-
-    fun computeEntryDailyImpact(amount: Long, entryDateKey: String, paydayDateKey: String): Long {
-        val days = max(1, IdrAndWib.diffWibDays(entryDateKey, paydayDateKey))
-        return (amount.toDouble() / days.toDouble()).roundToLong()
     }
 }

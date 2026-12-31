@@ -63,26 +63,31 @@ class UangmuRunwayWidget : AppWidgetProvider() {
                 val entries = db.listCycleEntriesWithEvidences(cycle.id)
                 val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries)
                 val (label, colorHex) = when (snap.health) {
-                    RunwayHealthState.HEALTHY -> "Sesuai ritme" to "#00B86B"
-                    RunwayHealthState.SMOOTHING -> "Menyesuaikan" to "#FF7A00"
-                    RunwayHealthState.EATING_SAVINGS -> "Makan tabungan" to "#FF2D55"
-                    RunwayHealthState.PAYDAY -> "Hari gajian" to "#0066FF"
+                    RunwayHealthState.HEALTHY -> "Sesuai target" to "#00B86B"
+                    RunwayHealthState.SMOOTHING ->
+                        (if (snap.todayAbsorbedBySavings > 0L && snap.todayFutureAllowanceHit == 0L) "Pakai tabungan" else "Menyesuaikan") to "#FF7A00"
+                    RunwayHealthState.EATING_SAVINGS -> "Dana menipis" to "#FF2D55"
+                    RunwayHealthState.TARGET_REACHED -> "Periode selesai" to "#0066FF"
                 }
                 val color = Color.parseColor(colorHex)
                 views.setTextViewText(R.id.widget_state, label)
                 views.setTextColor(R.id.widget_state, color)
                 views.setTextViewText(
                     R.id.widget_caption,
-                    if (snap.safeToSpendToday >= 0L) "Aman hari ini" else "Lewat batas hari ini"
+                    if (snap.isTargetDateReached) "Target tercapai"
+                    else if (snap.safeToSpendToday >= 0L) "Aman hari ini"
+                    else "Lewat batas hari ini"
                 )
                 views.setTextViewText(R.id.widget_amount, IdrAndWib.formatIdr(snap.safeToSpendToday))
                 views.setTextColor(
                     R.id.widget_amount,
                     if (snap.safeToSpendToday < 0L) color else Color.parseColor("#0A0A0A")
                 )
+                val targetLabel = IdrAndWib.formatWibDateLabel(snap.targetDateKey, snap.todayDateKey)
                 views.setTextViewText(
                     R.id.widget_pace,
-                    "Besok → gajian: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari"
+                    if (snap.isTargetDateReached) "Siap mulai periode baru"
+                    else "Besok → $targetLabel: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari"
                 )
             }
             manager.updateAppWidget(appWidgetId, views)

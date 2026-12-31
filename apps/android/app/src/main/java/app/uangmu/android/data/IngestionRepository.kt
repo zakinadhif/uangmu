@@ -39,6 +39,20 @@ class IngestionRepository(private val context: Context) {
         db.setSetting(KEY_REALITY_CHECK, if (enabled) "1" else "0")
     }
 
+    fun isDailySummaryAutoPopupEnabled(): Boolean =
+        db.getSetting(KEY_DAILY_SUMMARY_AUTO_POPUP) != "0"
+
+    fun setDailySummaryAutoPopupEnabled(enabled: Boolean) {
+        db.setSetting(KEY_DAILY_SUMMARY_AUTO_POPUP, if (enabled) "1" else "0")
+    }
+
+    fun getLastDailySummarySeenDate(): String? =
+        db.getSetting(KEY_LAST_SUMMARY_SEEN_DATE)
+
+    fun setLastDailySummarySeenDate(dateKey: String) {
+        db.setSetting(KEY_LAST_SUMMARY_SEEN_DATE, dateKey)
+    }
+
     @Synchronized
     fun ingestNotification(notif: RawNotificationInput) {
         val handler = HandlerRegistry.findForNotification(notif) ?: return
@@ -458,12 +472,14 @@ class IngestionRepository(private val context: Context) {
         ensureNotificationChannel()
         val title = "${IdrAndWib.formatIdr(signal.amount)} tercatat · ${signal.merchant}"
         val body = when {
-            snap.eatingIntoSavings > 0L ->
-                "Dana belanja habis — memakan target tabungan ${IdrAndWib.formatIdr(snap.eatingIntoSavings)}."
-            snap.safeToSpendToday >= 0L ->
-                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Besok → gajian: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+            snap.deficitBeyondTotal > 0L ->
+                "Total pengeluaran melebihi dana sebesar ${IdrAndWib.formatIdr(snap.deficitBeyondTotal)}."
+            snap.todayFutureAllowanceHit > 0L ->
+                "Lewat batas hari ini — jatah besok turun jadi ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+            snap.todayAbsorbedBySavings > 0L ->
+                "Lewat ${IdrAndWib.formatIdr(snap.todayAbsorbedBySavings)} hari ini, diserap dari tabungan (sisa ${IdrAndWib.formatIdr(snap.remainingSavingsTarget)}). Jatah besok tetap ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
             else ->
-                "Lewat ${IdrAndWib.formatIdr(-snap.safeToSpendToday)} hari ini. Ritme baru: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Besok → ${IdrAndWib.formatWibDateLabel(snap.targetDateKey, snap.todayDateKey)}: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -495,6 +511,8 @@ class IngestionRepository(private val context: Context) {
 
     companion object {
         const val KEY_REALITY_CHECK = "reality_check_notif_enabled"
+        const val KEY_DAILY_SUMMARY_AUTO_POPUP = "daily_summary_auto_popup_enabled"
+        const val KEY_LAST_SUMMARY_SEEN_DATE = "daily_summary_last_seen_date_key"
         private const val CHANNEL_ID = "uangmu_reality_check"
     }
 }

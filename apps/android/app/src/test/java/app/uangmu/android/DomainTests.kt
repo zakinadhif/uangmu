@@ -168,53 +168,193 @@ class DomainTests {
         )
     }
 
+    private fun mkEntry(
+        id: String,
+        amount: Long,
+        date: String,
+        time: String = "05:00:00.000Z",
+        kind: TransactionKind = TransactionKind.EXPENSE,
+        status: EntryStatus = EntryStatus.ACTIVE
+    ) = SpendingEntry(
+        id = id,
+        cycleId = "c1",
+        handlerId = "bank-jago",
+        direction = TransactionDirection.OUT,
+        kind = kind,
+        status = status,
+        amount = amount,
+        merchant = "M-$id",
+        occurredAt = "${date}T$time",
+        occurredDateKey = date,
+        externalTxId = null,
+        userEdited = false,
+        note = null,
+        createdAt = "${date}T$time",
+        updatedAt = "${date}T$time"
+    )
+
     @Test
-    fun computesRunwaySmoothingAndTargetTabungan() {
+    fun computesDerivedSavingsTargetAndClampsOverBudget() {
+        assertEquals(200_000L, RunwayEngine.computeDerivedSavingsTarget(1_000_000L, 80_000L, 10))
+        assertEquals(0L, RunwayEngine.computeDerivedSavingsTarget(1_000_000L, 120_000L, 10))
+    }
+
+    @Test
+    fun optionA_underspendRollsOverIntoFutureDailyAllowance() {
         val cycle = CycleConfig(
             id = "c1",
             startDateKey = "2026-10-01",
-            paydayDateKey = "2026-10-11",
+            targetDateKey = "2026-10-11",
             totalFunds = 1_000_000L,
+            dailyTarget = 80_000L,
             savingsTarget = 200_000L,
             isActive = true,
             createdAt = "2026-10-01T00:00:00.000Z",
             updatedAt = "2026-10-01T00:00:00.000Z"
         )
-        fun mk(id: String, amount: Long, date: String, kind: TransactionKind = TransactionKind.EXPENSE, status: EntryStatus = EntryStatus.ACTIVE) =
-            SpendingEntry(id, "c1", "bank-jago", TransactionDirection.OUT, kind, status, amount, "M", "${date}T05:00:00.000Z", date, null, false, null, "${date}T05:00:00.000Z", "${date}T05:00:00.000Z")
+        val snap = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(mkEntry("1", 35_000L, "2026-10-01")),
+            todayDateKey = "2026-10-02"
+        )
+        assertEquals(200_000L, snap.remainingSavingsTarget)
+        assertEquals(0L, snap.eatingIntoSavings)
+        // Day 1 saved 45_000 over 9 remaining days = +5_000/hari
+        val day1 = snap.dailySummaries["2026-10-01"]!!
+        assertEquals(45_000L, day1.underspendRollover)
+        assertEquals(5_000L, day1.dailyPaceDelta)
+        assertEquals(85_000L, day1.nextDayAllowance)
+        // Day 2 starts with 85_000 allowance
+        assertEquals(85_000L, snap.todayAllowance)
+        assertEquals(85_000L, snap.safeToSpendToday)
+        assertEquals(0L, snap.entryImpacts["1"]?.overspendPortion)
+        assertEquals(RunwayHealthState.HEALTHY, snap.health)
+    }
 
+    @Test
+    fun option2_overspendAbsorbsFromSavingsBeforeFutureAllowance() {
+        val cycle = CycleConfig(
+            id = "c1",
+            startDateKey = "2026-10-01",
+            targetDateKey = "2026-10-11",
+            totalFunds = 1_000_000L,
+            dailyTarget = 80_000L,
+            savingsTarget = 200_000L,
+            isActive = true,
+            createdAt = "2026-10-01T00:00:00.000Z",
+            updatedAt = "2026-10-01T00:00:00.000Z"
+        )
         val snap = RunwayEngine.computeRunwaySnapshot(
             cycle,
             listOf(
-                mk("1", 180_000L, "2026-10-01"),
-                mk("2", 500_000L, "2026-10-01", kind = TransactionKind.TRANSFER),
-                mk("3", 300_000L, "2026-10-01", kind = TransactionKind.INCOME),
-                mk("4", 999_000L, "2026-10-01", status = EntryStatus.DISPUTED)
+                mkEntry("1", 180_000L, "2026-10-01"),
+                mkEntry("2", 500_000L, "2026-10-01", kind = TransactionKind.TRANSFER),
+                mkEntry("3", 300_000L, "2026-10-01", kind = TransactionKind.INCOME),
+                mkEntry("4", 999_000L, "2026-10-01", status = EntryStatus.DISPUTED)
             ),
             todayDateKey = "2026-10-01"
         )
         assertEquals(800_000L, snap.spendablePool)
-        assertEquals(80_000L, snap.baselineDaily)
+        assertEquals(80_000L, snap.dailyTarget)
         assertEquals(-100_000L, snap.safeToSpendToday)
+        assertEquals(100_000L, snap.todayAbsorbedBySavings)
+        assertEquals(0L, snap.todayFutureAllowanceHit)
+        assertEquals(100_000L, snap.remainingSavingsTarget)
+        // Tomorrow stays protected at 80_000/hari
+        assertEquals(80_000L, snap.futureDailyPace)
+        assertEquals(0L, snap.futureDailyDelta)
         assertEquals(RunwayHealthState.SMOOTHING, snap.health)
 
-        val eating = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(mk("1", 850_000L, "2026-10-05")),
-            todayDateKey = "2026-10-05"
-        )
-        assertEquals(50_000L, eating.eatingIntoSavings)
-        assertEquals(150_000L, eating.remainingSavingsTarget)
-        assertEquals(RunwayHealthState.EATING_SAVINGS, eating.health)
+        val tx1Impact = snap.entryImpacts["1"]!!
+        assertEquals(100_000L, tx1Impact.overspendPortion)
+        assertEquals(100_000L, tx1Impact.absorbedBySavings)
+        assertEquals(0L, tx1Impact.futureAllowanceHit)
+        assertEquals(0L, tx1Impact.dailyAllowanceHit)
+    }
 
-        val payday = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(mk("1", 720_000L, "2026-10-04")),
-            todayDateKey = "2026-10-11"
+    @Test
+    fun partialCrossingTransactionAndSavingsExhaustionSpillover() {
+        val cycle = CycleConfig(
+            id = "c1",
+            startDateKey = "2026-10-01",
+            targetDateKey = "2026-10-06", // 5 days
+            totalFunds = 500_000L,
+            dailyTarget = 90_000L, // spendable 450_000, savings 50_000
+            savingsTarget = 50_000L,
+            isActive = true,
+            createdAt = "2026-10-01T00:00:00.000Z",
+            updatedAt = "2026-10-01T00:00:00.000Z"
         )
-        assertTrue(payday.isPaydayReached)
-        assertEquals(280_000L, payday.actualSaved)
-        assertEquals(RunwayHealthState.PAYDAY, payday.health)
+        // Day 1 allowance = 90_000, savings = 50_000, daysAfterDay = 4
+        // Tx1 = 60_000 -> within allowance (0 overspend)
+        // Tx2 = 100_000 -> cumulative 160_000, overspendPortion = 70_000 (50_000 absorbed by savings, 20_000 hits future = 5_000/hari)
+        // Tx3 = 20_000 -> cumulative 180_000, overspendPortion = 20_000 (0 savings left, 20_000 hits future = 5_000/hari)
+        val snap = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(
+                mkEntry("tx1", 60_000L, "2026-10-01", "01:00:00.000Z"),
+                mkEntry("tx2", 100_000L, "2026-10-01", "02:00:00.000Z"),
+                mkEntry("tx3", 20_000L, "2026-10-01", "03:00:00.000Z")
+            ),
+            todayDateKey = "2026-10-01"
+        )
+        val i1 = snap.entryImpacts["tx1"]!!
+        assertEquals(0L, i1.overspendPortion)
+
+        val i2 = snap.entryImpacts["tx2"]!!
+        assertEquals(70_000L, i2.overspendPortion)
+        assertEquals(50_000L, i2.absorbedBySavings)
+        assertEquals(20_000L, i2.futureAllowanceHit)
+        assertEquals(5_000L, i2.dailyAllowanceHit)
+
+        val i3 = snap.entryImpacts["tx3"]!!
+        assertEquals(20_000L, i3.overspendPortion)
+        assertEquals(0L, i3.absorbedBySavings)
+        assertEquals(20_000L, i3.futureAllowanceHit)
+        assertEquals(5_000L, i3.dailyAllowanceHit)
+
+        assertEquals(0L, snap.remainingSavingsTarget)
+        assertEquals(50_000L, snap.todayAbsorbedBySavings)
+        assertEquals(40_000L, snap.todayFutureAllowanceHit)
+        assertEquals(-10_000L, snap.dailySummaries["2026-10-01"]!!.dailyPaceDelta)
+        assertEquals(80_000L, snap.futureDailyPace)
+        assertEquals(RunwayHealthState.EATING_SAVINGS, snap.health)
+    }
+
+    @Test
+    fun zeroSavingsTargetAndTargetDateReachedSummaries() {
+        val cycle = CycleConfig(
+            id = "c1",
+            startDateKey = "2026-10-01",
+            targetDateKey = "2026-10-06", // 5 days
+            totalFunds = 250_000L,
+            dailyTarget = 50_000L,
+            savingsTarget = 0L,
+            isActive = true,
+            createdAt = "2026-10-01T00:00:00.000Z",
+            updatedAt = "2026-10-01T00:00:00.000Z"
+        )
+        val day1Snap = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(mkEntry("a", 90_000L, "2026-10-01")),
+            todayDateKey = "2026-10-01"
+        )
+        assertEquals(0L, day1Snap.todayAbsorbedBySavings)
+        assertEquals(40_000L, day1Snap.todayFutureAllowanceHit)
+        assertEquals(10_000L, day1Snap.entryImpacts["a"]!!.dailyAllowanceHit)
+        assertEquals(40_000L, day1Snap.futureDailyPace)
+        assertEquals(RunwayHealthState.EATING_SAVINGS, day1Snap.health)
+
+        val reached = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(mkEntry("a", 200_000L, "2026-10-03")),
+            todayDateKey = "2026-10-06"
+        )
+        assertTrue(reached.isTargetDateReached)
+        assertEquals(50_000L, reached.actualSaved)
+        assertEquals(RunwayHealthState.TARGET_REACHED, reached.health)
+        assertNotNull(reached.dailySummaries["2026-10-05"])
+        assertNotNull(reached.dailySummaries["2026-10-03"])
     }
 
     private fun loadEmailFixture(name: String): RawEmailInput {

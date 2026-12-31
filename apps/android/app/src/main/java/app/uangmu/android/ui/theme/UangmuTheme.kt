@@ -30,10 +30,10 @@ object UangmuColors {
 data class HealthAccent(val color: Color, val bg: Color, val label: String)
 
 fun getHealthAccent(state: RunwayHealthState): HealthAccent = when (state) {
-    RunwayHealthState.HEALTHY -> HealthAccent(UangmuColors.Healthy, UangmuColors.HealthyBg, "Sesuai ritme")
-    RunwayHealthState.SMOOTHING -> HealthAccent(UangmuColors.Smoothing, UangmuColors.SmoothingBg, "Menyesuaikan ritme")
-    RunwayHealthState.EATING_SAVINGS -> HealthAccent(UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg, "Memakan tabungan")
-    RunwayHealthState.PAYDAY -> HealthAccent(UangmuColors.Payday, UangmuColors.PaydayBg, "Siklus baru dimulai")
+    RunwayHealthState.HEALTHY -> HealthAccent(UangmuColors.Healthy, UangmuColors.HealthyBg, "Sesuai target")
+    RunwayHealthState.SMOOTHING -> HealthAccent(UangmuColors.Smoothing, UangmuColors.SmoothingBg, "Menyesuaikan")
+    RunwayHealthState.EATING_SAVINGS -> HealthAccent(UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg, "Dana menipis")
+    RunwayHealthState.TARGET_REACHED -> HealthAccent(UangmuColors.Payday, UangmuColors.PaydayBg, "Periode selesai")
 }
 
 private val LightColors = lightColorScheme(

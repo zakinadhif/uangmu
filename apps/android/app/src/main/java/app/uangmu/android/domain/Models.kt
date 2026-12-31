@@ -51,7 +51,7 @@ enum class RunwayHealthState {
     HEALTHY,
     SMOOTHING,
     EATING_SAVINGS,
-    PAYDAY
+    TARGET_REACHED
 }
 
 data class RawNotificationInput(
@@ -116,8 +116,9 @@ interface SpendHandler {
 data class CycleConfig(
     val id: String,
     val startDateKey: String,
-    val paydayDateKey: String,
+    val targetDateKey: String,
     val totalFunds: Long,
+    val dailyTarget: Long,
     val savingsTarget: Long,
     val isActive: Boolean,
     val createdAt: String,
@@ -172,31 +173,62 @@ data class HandlerSignalLog(
     val createdAt: String
 )
 
+data class EntryOverspendImpact(
+    val entryId: String,
+    val overspendPortion: Long,
+    val absorbedBySavings: Long,
+    val futureAllowanceHit: Long,
+    val dailyAllowanceHit: Long
+)
+
+data class DayRunwaySummary(
+    val dateKey: String,
+    val daysRemainingInclDay: Int,
+    val daysAfterDay: Int,
+    val startingAllowance: Long,
+    val spent: Long,
+    val transactionCount: Int,
+    val underspendRollover: Long,
+    val overspendTotal: Long,
+    val absorbedBySavings: Long,
+    val futureAllowanceHit: Long,
+    val dailyPaceDelta: Long,
+    val savingsBufferBefore: Long,
+    val savingsBufferAfter: Long,
+    val remainingFundsAfter: Long,
+    val nextDayAllowance: Long
+)
+
 data class RunwaySnapshot(
     val cycleId: String,
     val startDateKey: String,
-    val paydayDateKey: String,
+    val targetDateKey: String,
     val todayDateKey: String,
     val totalFunds: Long,
+    val dailyTarget: Long,
     val savingsTarget: Long,
     val spendablePool: Long,
     val totalDays: Int,
     val daysRemainingInclToday: Int,
     val daysAfterToday: Int,
-    val baselineDaily: Long,
     val spentBeforeToday: Long,
     val spentToday: Long,
     val totalSpent: Long,
     val todayAllowance: Long,
     val safeToSpendToday: Long,
+    val remainingFunds: Long,
     val remainingSpendable: Long,
     val eatingIntoSavings: Long,
     val remainingSavingsTarget: Long,
     val deficitBeyondTotal: Long,
+    val todayAbsorbedBySavings: Long,
+    val todayFutureAllowanceHit: Long,
     val futureDailyPace: Long,
     val futureDailyDelta: Long,
-    val isPaydayReached: Boolean,
+    val isTargetDateReached: Boolean,
     val actualSaved: Long,
     val savingsShortfall: Long,
-    val health: RunwayHealthState
+    val health: RunwayHealthState,
+    val dailySummaries: Map<String, DayRunwaySummary> = emptyMap(),
+    val entryImpacts: Map<String, EntryOverspendImpact> = emptyMap()
 )

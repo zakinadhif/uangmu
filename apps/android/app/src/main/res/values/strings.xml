@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">Uangmu</string>
     <string name="widget_name">Uangmu Runway</string>
-    <string name="widget_description">Sisa aman dibelanjakan hari ini dan ritme harian menuju gajian.</string>
+    <string name="widget_description">Sisa aman dibelanjakan hari ini dan ritme harian menuju tanggal target.</string>
 </resources>

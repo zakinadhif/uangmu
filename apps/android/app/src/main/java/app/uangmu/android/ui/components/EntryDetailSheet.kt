@@ -44,10 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.uangmu.android.domain.EntryEvidence
+import app.uangmu.android.domain.EntryOverspendImpact
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.IdrAndWib
-import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.ui.theme.UangmuColors
 
@@ -61,7 +61,7 @@ private fun channelLabel(channel: EvidenceChannel): String = when (channel) {
 @Composable
 fun EntryDetailSheet(
     entry: SpendingEntry,
-    paydayDateKey: String,
+    impact: EntryOverspendImpact?,
     onDismiss: () -> Unit,
     onToggleDispute: (entryId: String, nextStatus: EntryStatus) -> Unit,
     onSaveEdit: (entryId: String, amount: Long, merchant: String, note: String?) -> Unit,
@@ -78,11 +78,6 @@ fun EntryDetailSheet(
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
 
     val isDisputed = entry.status == EntryStatus.DISPUTED
-    val dailyImpact = RunwayEngine.computeEntryDailyImpact(
-        entry.amount,
-        entry.occurredDateKey,
-        paydayDateKey
-    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -138,7 +133,13 @@ fun EntryDetailSheet(
                     append(IdrAndWib.formatWibTime(entry.occurredAt))
                     append(" WIB")
                     if (isDisputed) append(" · Diabaikan")
-                    else append(" · Dampak -${IdrAndWib.formatIdr(dailyImpact)}/hari")
+                    else if (impact != null && impact.dailyAllowanceHit > 0L)
+                        append(" · Lewat batas -${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari")
+                    else if (impact != null && impact.futureAllowanceHit > 0L)
+                        append(" · Defisit -${IdrAndWib.formatIdr(impact.futureAllowanceHit)}")
+                    else if (impact != null && impact.absorbedBySavings > 0L)
+                        append(" · Diserap tabungan -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
+                    else append(" · Dalam jatah harian")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = UangmuColors.InkMuted

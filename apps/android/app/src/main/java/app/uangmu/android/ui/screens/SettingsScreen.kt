@@ -57,11 +57,14 @@ import app.uangmu.android.data.PairedInboxState
 import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerRegistry
+import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.InputChannel
+import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.ui.theme.UangmuColors
 import java.io.File
-import kotlin.math.min
+import kotlin.math.max
+import kotlin.math.roundToLong
 
 private val CHIP_BG_HEALTHY = Color(0xFFE8F8F0)
 private val CHIP_BG_WARNING = Color(0xFFFFF3E6)
@@ -73,15 +76,17 @@ fun SettingsScreen(
     handlers: List<SpendHandler>,
     enabledHandlers: Map<String, Boolean>,
     realityCheckEnabled: Boolean,
+    dailySummaryAutoPopupEnabled: Boolean,
     notificationAccessEnabled: Boolean,
     pairedInbox: PairedInboxState,
     syncing: Boolean,
     onBack: () -> Unit,
     onOpenSignalLogs: () -> Unit,
-    onSaveCycle: (totalFunds: Long, savingsTarget: Long, paydayDateKey: String) -> Unit,
+    onSaveCycle: (totalFunds: Long, dailyTarget: Long, savingsTarget: Long, targetDateKey: String) -> Unit,
     onStartFreshCycle: () -> Unit,
     onToggleHandler: (handlerId: String, enabled: Boolean) -> Unit,
     onToggleRealityCheck: (Boolean) -> Unit,
+    onToggleDailySummaryAutoPopup: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onToggleEmailRelay: (Boolean) -> Unit,
     onUnpairEmailRelay: () -> Unit,
@@ -91,10 +96,22 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var totalFundsDigits by remember(cycle.id) { mutableStateOf(cycle.totalFunds.toString()) }
-    var savingsTargetDigits by remember(cycle.id) { mutableStateOf(cycle.savingsTarget.toString()) }
-    var paydayDateKey by remember(cycle.id) { mutableStateOf(cycle.paydayDateKey) }
+    var dailyTargetDigits by remember(cycle.id) { mutableStateOf(cycle.dailyTarget.toString()) }
+    var targetDateKey by remember(cycle.id) { mutableStateOf(cycle.targetDateKey) }
     var workerUrl by remember(pairedInbox.workerBaseUrl) { mutableStateOf(pairedInbox.workerBaseUrl) }
     var showUnpairConfirm by remember { mutableStateOf(false) }
+
+    val draftTotal = totalFundsDigits.toLongOrNull() ?: 0L
+    val draftDaily = dailyTargetDigits.toLongOrNull() ?: 0L
+    val draftDateValid = targetDateKey.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
+    val draftDays = if (draftDateValid) {
+        max(1, IdrAndWib.diffWibDays(cycle.startDateKey, targetDateKey.trim()))
+    } else {
+        max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
+    }
+    val draftSavings = RunwayEngine.computeDerivedSavingsTarget(draftTotal, draftDaily, draftDays)
+    val draftMaxDaily = if (draftTotal > 0L) (draftTotal.toDouble() / draftDays.toDouble()).roundToLong() else 0L
+    val draftOverBudget = draftTotal > 0L && draftDaily * draftDays > draftTotal
 
     val activeChannels = remember(notificationAccessEnabled, pairedInbox.isRelayActive) {
         buildSet {
@@ -165,7 +182,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            SectionLabel("SIKLUS & TARGET TABUNGAN")
+            SectionLabel("PERIODE & TARGET HARIAN")
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
                 border = BorderStroke(1.dp, UangmuColors.Border)
@@ -174,38 +191,47 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = totalFundsDigits,
                         onValueChange = { totalFundsDigits = it.filter(Char::isDigit) },
-                        label = { Text("Total Dana Siklus (Rp)") },
+                        label = { Text("Total Dana Periode (Rp)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = savingsTargetDigits,
-                        onValueChange = { savingsTargetDigits = it.filter(Char::isDigit) },
-                        label = { Text("Target Tabungan (Rp)") },
+                        value = dailyTargetDigits,
+                        onValueChange = { dailyTargetDigits = it.filter(Char::isDigit) },
+                        label = { Text("Target Belanja Harian (Rp/hari)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = paydayDateKey,
-                        onValueChange = { paydayDateKey = it },
-                        label = { Text("Tanggal Gajian (YYYY-MM-DD WIB)") },
+                        value = targetDateKey,
+                        onValueChange = { targetDateKey = it },
+                        label = { Text("Tanggal Target (YYYY-MM-DD WIB)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (draftOverBudget) {
+                            "Melebihi dana · batas bertahan: ${IdrAndWib.formatIdr(draftMaxDaily)}/hari ($draftDays hari)"
+                        } else {
+                            "Estimasi tabungan cadangan: ${IdrAndWib.formatIdr(draftSavings)} ($draftDays hari)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (draftOverBudget) UangmuColors.Smoothing else UangmuColors.Healthy
                     )
                     Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = {
-                            val total = totalFundsDigits.toLongOrNull() ?: 0L
-                            val target = savingsTargetDigits.toLongOrNull() ?: 0L
-                            if (total > 0L && paydayDateKey.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) {
-                                onSaveCycle(total, min(target, total), paydayDateKey.trim())
-                                Toast.makeText(context, "Pengaturan siklus diperbarui", Toast.LENGTH_SHORT).show()
+                            if (draftTotal > 0L && draftDaily > 0L && draftDateValid) {
+                                onSaveCycle(draftTotal, draftDaily, draftSavings, targetDateKey.trim())
+                                Toast.makeText(context, "Pengaturan periode diperbarui", Toast.LENGTH_SHORT).show()
                             } else {
-                                Toast.makeText(context, "Periksa nominal dana dan format YYYY-MM-DD", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Periksa nominal dana, target harian, dan format YYYY-MM-DD", Toast.LENGTH_SHORT).show()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -214,14 +240,14 @@ fun SettingsScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Simpan siklus", fontWeight = FontWeight.Bold)
+                        Text("Simpan periode", fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onStartFreshCycle,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Mulai siklus baru hari ini")
+                        Text("Mulai periode baru hari ini")
                     }
                 }
             }
@@ -569,6 +595,38 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Switch(checked = realityCheckEnabled, onCheckedChange = onToggleRealityCheck)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, UangmuColors.Border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ringkasan harian otomatis",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tampilkan ringkasan kemarin saat aplikasi pertama kali dibuka di hari baru. Bisa dibuka lagi lewat tanggal di daftar pengeluaran.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = UangmuColors.InkMuted
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = dailySummaryAutoPopupEnabled,
+                        onCheckedChange = onToggleDailySummaryAutoPopup
+                    )
                 }
             }
 
