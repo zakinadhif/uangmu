@@ -44,9 +44,9 @@ Manual expense trackers fail because bookkeeping becomes a chore people abandon.
 
 | Verb | How It Works |
 | :--- | :--- |
-| **Gauge** | Anchored to a payday-to-payday cycle (WIB), with a ring-fenced **Target Tabungan** (`Dana Belanja = Total Dana Siklus − Target Tabungan`). The minimal black-on-white Home screen counts down **Aman hari ini** toward `Rp 0`, backed by a Home Screen Runway Widget and a manual `+` fallback for cash. |
-| **Calibrate** | A modular Bank Jago handler (EN/ID) captures on-device Android notifications and forwarded email receipts relayed by a dumb Cloudflare Email Worker (`receipts+<id>@finci.web.id`). All parsing (notifications, emails, and Gmail verification) runs on-device. Multi-channel evidences merge 1-to-1 by attribute fingerprint (exact reference ID when present, otherwise handler, direction, amount, and normalized merchant—never same-channel). Pocket-to-pocket and incoming transfers are logged silently behind the scenes without inflating spending. Every entry supports raw proof inspection, dispute, edit, unmerge, or delete. |
-| **Adjust** | Every spend automatically recalculates your **Besok → Gajian** daily pace relative to baseline—like calm GPS rerouting—with an optional post-purchase reality-check notification. |
+| **Gauge** | Target-date agnostic (WIB) — users set **Total Dana**, **Target Harian**, and **Tanggal Target**, and any surplus becomes **Tabungan Cadangan** (`max(0, Total Dana − Target Harian × Hari)`). The minimal black-on-white Home screen counts down **Aman dibelanjakan hari ini** toward `Rp 0`, backed by a Home Screen Runway Widget and a manual `+` fallback for cash. |
+| **Calibrate** | A modular Bank Jago handler (EN/ID) captures on-device Android notifications offline by default, with an optional Cloudflare Email Worker relay (`receipts+<id>@finci.web.id`) for forwarded email receipts. All parsing (notifications, emails, and Gmail verification) runs on-device. Multi-channel evidences merge 1-to-1 by attribute fingerprint (exact reference ID when present, otherwise handler, direction, amount, and normalized merchant—never same-channel). Pocket-to-pocket and incoming transfers are logged silently behind the scenes without inflating spending. Every entry supports raw proof inspection, dispute, edit, unmerge, or delete. |
+| **Adjust** | Budgeted spending within today's allowance stays quiet (no `-Rp/hari` tags on normal items). Unspent allowance rolls forward to lift future days (**Option A**), while overspending is absorbed from **Tabungan Cadangan** first before shrinking future daily allowance (**Option 2**) — protecting tomorrow from one-off emergencies. Only overspending items carry impact tags; clickable date dividers summarize each day's net `+/-` effect and reopen the **Daily Summary** sheet (which also auto-opens on each new day, toggleable in Settings), alongside an optional post-purchase reality-check notification. |
 
 ---
 
@@ -56,10 +56,10 @@ Uangmu keeps the interface monochrome and reserves bright color strictly for run
 
 | State | Color | Meaning |
 | :--- | :--- | :--- |
-| **Sesuai ritme** | ![#00B86B](https://img.shields.io/badge/%E2%80%8B-00B86B?style=flat-square) | Within baseline daily pace; **Target Tabungan** is intact. |
-| **Menyesuaikan** | ![#FF7A00](https://img.shields.io/badge/%E2%80%8B-FF7A00?style=flat-square) | Today's jar exceeded; remaining days smoothly absorb the delta. |
-| **Makan tabungan** | ![#FF2D55](https://img.shields.io/badge/%E2%80%8B-FF2D55?style=flat-square) | Spendable pool exhausted; every extra rupiah visibly reduces **Target Tabungan**. |
-| **Hari gajian** | ![#0066FF](https://img.shields.io/badge/%E2%80%8B-0066FF?style=flat-square) | Cycle complete; ready to roll into the next payday. |
+| **Sesuai target** | ![#00B86B](https://img.shields.io/badge/%E2%80%8B-00B86B?style=flat-square) | On or ahead of daily spending target; **Tabungan Cadangan** is intact. |
+| **Pakai tabungan / Menyesuaikan** | ![#FF7A00](https://img.shields.io/badge/%E2%80%8B-FF7A00?style=flat-square) | Today's overspend is absorbed by **Tabungan Cadangan** (keeping tomorrow's allowance steady) or pace is adjusting. |
+| **Dana menipis** | ![#FF2D55](https://img.shields.io/badge/%E2%80%8B-FF2D55?style=flat-square) | Savings buffer exhausted and overspending shrinks future daily allowance (or total funds exceeded). |
+| **Periode selesai** | ![#0066FF](https://img.shields.io/badge/%E2%80%8B-0066FF?style=flat-square) | Target date reached; ready to start the next period. |
 
 ---
 
@@ -118,7 +118,7 @@ pnpm worker:deploy
 
 ## Roadmap
 
-- [x] **Phase 1 — MVP:** Native Kotlin Android app, Bank Jago EN/ID notification & email handler, Cloudflare Email Worker, 1-to-1 evidence reconciliation, payday runway gauge with smoothing, Home Screen Runway Widget, and inspectable Handler Signal Logs.
+- [x] **Phase 1 — MVP:** Native Kotlin Android app, Bank Jago EN/ID notification & email handler, optional Cloudflare Email Worker, 1-to-1 evidence reconciliation, target-date daily-target runway gauge with derived savings buffer, daily summaries, Home Screen Runway Widget, and inspectable Handler Signal Logs.
 - [ ] **Phase 2 — More Handlers:** Installable handlers for BCA, GoPay, OVO, DANA, and ShopeePay, plus richer calibration from stored transfer logs.
 
 For full behavioral grounding and architecture notes, read [`docs/PROJECT_ABSTRACT.md`](docs/PROJECT_ABSTRACT.md).
