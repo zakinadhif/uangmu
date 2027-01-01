@@ -407,6 +407,9 @@ private fun UangmuApp() {
                 onLinkIncomeToReceivable = { logId, receivableId, amount ->
                     repo.db.recordReceivableRepayment(receivableId, amount, signalLogId = logId)
                     UangmuRunwayWidget.refreshAll(context)
+                },
+                onLoadExportSnapshot = {
+                    repo.db.listSignalLogs(500) to repo.db.listDiagnosticLogs(500)
                 }
             )
         }

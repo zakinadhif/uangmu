@@ -16,10 +16,12 @@ import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerRole
+import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
+import app.uangmu.android.domain.LogExporter
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
@@ -1161,5 +1163,61 @@ class DomainTests {
         val forgivenLast = fronted.copy(lentSettled = 40_000L, lentActive = 0L)
         val snap3 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(forgivenLast), todayDateKey = "2026-10-01")
         assertEquals(40_000L, snap3.totalSpent)
+    }
+
+    @Test
+    fun exportsDebugLogsAsValidJsonAndPlainText() {
+        val health = ListenerHealthSnapshot(
+            notificationAccessEnabled = true,
+            listenerConnected = true,
+            batteryOptimizationIgnored = true,
+            standbyBucket = "EXEMPTED",
+            deviceModel = "TestPhone",
+            sdkInt = 35,
+            appVersion = "0.2.0 (2)",
+            lastConnectedAt = "2026-10-30T01:00:00.000Z",
+            lastDisconnectedAt = null,
+            lastNotifReceivedAt = "2026-10-30T02:00:00.000Z",
+            lastRebindRequestedAt = null,
+            lastHealthCheckAt = "2026-10-30T02:10:00.000Z"
+        )
+        val signal = HandlerSignalLog(
+            id = "s1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Belum cocok \"arketipe\"\nbaris 2",
+            rawSummary = "Jago — test\\slash",
+            rawPayload = "{\"text\":\"hello\"}",
+            linkedEntryId = null,
+            occurredAt = "2026-10-30T02:00:00.000Z",
+            createdAt = "2026-10-30T02:00:01.000Z"
+        )
+        val diag = DiagnosticLogEntry(
+            id = "d1",
+            eventType = "CONNECTED",
+            level = "info",
+            message = "Terhubung",
+            details = "active=0",
+            createdAt = "2026-10-30T01:00:00.000Z"
+        )
+
+        val json = LogExporter.buildDebugExportJson(health, listOf(signal), listOf(diag), "2026-10-30T03:00:00.000Z")
+        assertTrue(json.contains("\"exportedAt\": \"2026-10-30T03:00:00.000Z\""))
+        assertTrue(json.contains("\"reason\": \"Belum cocok \\\"arketipe\\\"\\nbaris 2\""))
+        assertTrue(json.contains("\"rawSummary\": \"Jago — test\\\\slash\""))
+        assertTrue(json.contains("\"rawPayload\": \"{\\\"text\\\":\\\"hello\\\"}\""))
+        assertTrue(json.contains("\"standbyBucket\": \"EXEMPTED\""))
+
+        val text = LogExporter.buildDebugExportText(health, listOf(signal), listOf(diag), "2026-10-30T03:00:00.000Z")
+        assertTrue(text.contains("Uangmu Listener Diagnostics"))
+        assertTrue(text.contains("Signal logs (1):"))
+        assertTrue(text.contains("payload: {\"text\":\"hello\"}"))
+
+        val emptyJson = LogExporter.buildDebugExportJson(health, emptyList(), emptyList(), "2026-10-30T03:00:00.000Z")
+        assertTrue(emptyJson.contains("\"signalLogs\": []"))
+        assertTrue(emptyJson.contains("\"diagnosticLogs\": []"))
     }
 }

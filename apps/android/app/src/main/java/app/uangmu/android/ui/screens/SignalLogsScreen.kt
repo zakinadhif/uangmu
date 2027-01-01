@@ -3,7 +3,10 @@ package app.uangmu.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -52,6 +55,7 @@ import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
+import app.uangmu.android.domain.LogExporter
 import app.uangmu.android.domain.ReceivableMatch
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
@@ -92,12 +96,14 @@ fun SignalLogsScreen(
     onOpenBatterySettings: () -> Unit,
     activeReceivables: List<ReceivableRecord> = emptyList(),
     settledSignalLogIds: Set<String> = emptySet(),
-    onLinkIncomeToReceivable: (logId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
+    onLinkIncomeToReceivable: (logId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> },
+    onLoadExportSnapshot: () -> Pair<List<HandlerSignalLog>, List<DiagnosticLogEntry>> = { logs to diagnosticLogs }
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LogsTab.SIGNALS) }
     var pendingDelete by remember { mutableStateOf<HandlerSignalLog?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var pendingLink by remember { mutableStateOf<Pair<HandlerSignalLog, List<ReceivableMatch>>?>(null) }
 
     val canClearCurrent = when (activeTab) {
@@ -110,6 +116,39 @@ fun SignalLogsScreen(
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Uangmu Diagnostics", report))
         Toast.makeText(context, "Laporan diagnostik disalin", Toast.LENGTH_SHORT).show()
+    }
+
+    fun exportDebugJsonFile() {
+        try {
+            val (allSignals, allDiag) = onLoadExportSnapshot()
+            val json = LogExporter.buildDebugExportJson(listenerHealth, allSignals, allDiag)
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(exportDir, "uangmu-debug-logs.json")
+            file.writeText(json, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Uangmu Debug Logs")
+                clipData = ClipData.newRawUri("uangmu-debug-logs.json", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Ekspor Log Debug (.json)"))
+        } catch (e: Exception) {
+            Toast.makeText(context, e.message ?: "Gagal mengekspor log", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun copyFullDebugText() {
+        val (allSignals, allDiag) = onLoadExportSnapshot()
+        val text = LogExporter.buildDebugExportText(listenerHealth, allSignals, allDiag)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Uangmu Debug Logs", text))
+        Toast.makeText(context, "Log lengkap disalin", Toast.LENGTH_SHORT).show()
     }
 
     Scaffold(
@@ -129,6 +168,13 @@ fun SignalLogsScreen(
                     )
                 },
                 actions = {
+                    TextButton(onClick = { showExportDialog = true }) {
+                        Text(
+                            text = "Ekspor",
+                            color = UangmuColors.Ink,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     TextButton(
                         onClick = { confirmClearAll = true },
                         enabled = canClearCurrent
@@ -479,6 +525,36 @@ fun SignalLogsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { pendingLink = null }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Ekspor log untuk debugging") },
+            text = {
+                Text("Bagikan seluruh log sinyal (termasuk payload mentah) dan log diagnostik pendengar notifikasi.")
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showExportDialog = false
+                        copyFullDebugText()
+                    }
+                ) {
+                    Text("Salin teks lengkap", color = UangmuColors.Ink, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportDialog = false
+                        exportDebugJsonFile()
+                    }
+                ) {
+                    Text("Ekspor JSON (.json)", color = UangmuColors.Ink, fontWeight = FontWeight.Bold)
+                }
             }
         )
     }
