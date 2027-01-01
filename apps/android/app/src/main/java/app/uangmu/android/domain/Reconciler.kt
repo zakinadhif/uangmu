@@ -1,11 +1,18 @@
 package app.uangmu.android.domain
 
+import kotlin.math.abs
+import kotlin.math.max
+
 object Reconciler {
     private val IGNORED_TOKENS = setOf(
         "pt", "cv", "tbk", "ud", "toko", "warung",
         "payment", "pembayaran", "qris", "to", "ke",
         "dari", "from", "the", "and", "dan", "di"
     )
+
+    private const val MODE_B_WINDOW_MS = 10L * 60L * 1000L
+    private const val MODE_C_TOLERANCE_WINDOW_MS = 30L * 60L * 1000L
+    private const val MODE_D_WINDOW_MS = 2L * 60L * 60L * 1000L
 
     fun normalizeMerchantForMatch(merchant: String): String =
         merchant.lowercase()
@@ -30,7 +37,13 @@ object Reconciler {
 
         val shorter = if (normA.length <= normB.length) normA else normB
         val longer = if (normA.length <= normB.length) normB else normA
-        if (shorter.length >= 4 && longer.contains(shorter)) return true
+        if (shorter.length >= 4) {
+            // Word-boundary containment (avoids "dana" matching "perdana")
+            val boundary = Regex("(?:^|\\s)${Regex.escape(shorter)}(?:\\s|$)")
+            if (boundary.containsMatchIn(longer)) return true
+            // Prefix match handles Android-truncated merchant names (e.g., "madur" vs "madura")
+            if (longer.startsWith(shorter)) return true
+        }
 
         val tokensA = meaningfulTokens(a)
         val tokensB = meaningfulTokens(b)
@@ -42,34 +55,60 @@ object Reconciler {
         return jaccard >= 0.6 || intersection >= 2
     }
 
+    private fun aliasMatches(value: String?, aliases: Set<String>): Boolean {
+        if (value.isNullOrBlank() || aliases.isEmpty()) return false
+        val norm = normalizeMerchantForMatch(value)
+        if (norm.isEmpty()) return false
+        return aliases.any { raw ->
+            val alias = normalizeMerchantForMatch(raw)
+            alias.isNotEmpty() && (
+                norm == alias ||
+                    Regex("(?:^|\\s)${Regex.escape(alias)}(?:\\s|$)").containsMatchIn(norm)
+                )
+        }
+    }
+
+    private fun absTimeDeltaMs(isoA: String, isoB: String): Long? {
+        val a = IdrAndWib.parseIsoToEpochMs(isoA) ?: return null
+        val b = IdrAndWib.parseIsoToEpochMs(isoB) ?: return null
+        return abs(a - b)
+    }
+
+    private fun hasDuplicateHandlerChannel(entry: SpendingEntry, handlerId: String, channel: EvidenceChannel): Boolean =
+        entry.evidences.any { it.handlerId == handlerId && it.channel == channel }
+
     data class MatchResult(val entry: SpendingEntry, val reason: String)
 
     /**
-     * Non-timing-based 1-to-1 attribute fingerprint reconciliation.
-     * - Matches only same cycle, handler, direction, kind, and exact amount.
-     * - Never merges two evidences from the same channel.
-     * - Priority 1: exact externalTxId match.
-     * - Priority 2: normalized merchant similarity match.
+     * 4-mode reconciliation engine:
+     * - Mode A: Same-handler multi-channel (exact amount, externalTxId / merchantPan / merchant similarity)
+     * - Mode B: Linked-rail cross-handler pair (e.g., Bank Jago "via GoPay" + GoPay notification)
+     * - Mode C: Enrichment-only receipt attachment (e.g., Gojek/GoFood email receipt)
+     * - Mode D: Manual-first + bank-later binding (unambiguous single candidate only)
      */
     fun findMatchingEntry(
         cycleId: String,
         signal: ParsedSignal,
-        existingEntries: List<SpendingEntry>
+        existingEntries: List<SpendingEntry>,
+        incomingRole: HandlerRole = HandlerRole.PRIMARY_ACCOUNT,
+        incomingPartnerAliases: Set<String> = emptySet()
     ): MatchResult? {
-        val candidates = existingEntries
+        val basePool = existingEntries
             .filter { entry ->
                 entry.cycleId == cycleId &&
-                    entry.handlerId == signal.handlerId &&
                     entry.direction == signal.direction &&
                     entry.kind == signal.kind &&
-                    entry.amount == signal.amount &&
-                    entry.evidences.none { it.channel == signal.channel }
+                    !hasDuplicateHandlerChannel(entry, signal.handlerId, signal.channel)
             }
             .sortedBy { it.createdAt }
 
+        val signalDateKey = IdrAndWib.getWibDateKey(signal.occurredAt)
+
+        // Mode A: Same-handler multi-channel (non-timing, exact amount)
+        val modeACandidates = basePool.filter { it.handlerId == signal.handlerId && it.amount == signal.amount }
         val incomingRef = signal.externalTxId?.trim()?.lowercase().orEmpty()
         if (incomingRef.isNotEmpty()) {
-            for (candidate in candidates) {
+            for (candidate in modeACandidates) {
                 val candidateRef = candidate.externalTxId?.trim()?.lowercase().orEmpty()
                 if (candidateRef == incomingRef ||
                     candidate.evidences.any { it.externalTxId?.trim()?.lowercase() == incomingRef }
@@ -78,12 +117,95 @@ object Reconciler {
                 }
             }
         }
-
-        for (candidate in candidates) {
+        val incomingPan = signal.claims.merchantPan?.value?.trim()?.lowercase().orEmpty()
+        if (incomingPan.isNotEmpty()) {
+            for (candidate in modeACandidates) {
+                if (candidate.evidences.any { it.claims.merchantPan?.value?.trim()?.lowercase() == incomingPan }) {
+                    return MatchResult(candidate, "merchant_pan")
+                }
+            }
+        }
+        for (candidate in modeACandidates) {
             if (merchantsMatch(signal.merchant, candidate.merchant) ||
                 candidate.evidences.any { merchantsMatch(signal.merchant, it.merchant) }
             ) {
                 return MatchResult(candidate, "attribute_fingerprint")
+            }
+        }
+
+        // Mode B: Linked-rail cross-handler pair (PRIMARY_ACCOUNT, OUT, exact amount)
+        if (incomingRole == HandlerRole.PRIMARY_ACCOUNT && signal.direction == TransactionDirection.OUT) {
+            val incomingRail = signal.claims.paymentRail?.value
+            val modeBCandidates = basePool.filter { entry ->
+                if (entry.handlerId == signal.handlerId || entry.amount != signal.amount) return@filter false
+                val entryRailMatchesIncoming =
+                    aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
+                        (entry.needsContext && aliasMatches(entry.merchant, incomingPartnerAliases))
+                val incomingRailMatchesEntry =
+                    incomingRail != null && (
+                        aliasMatches(incomingRail, setOf(entry.handlerId, entry.handlerId.replace('-', ' '))) ||
+                            (entry.paymentRail != null && normalizeMerchantForMatch(incomingRail) == normalizeMerchantForMatch(entry.paymentRail))
+                        )
+                if (!entryRailMatchesIncoming && !incomingRailMatchesEntry) return@filter false
+
+                val bothNotif = signal.channel == EvidenceChannel.ANDROID_NOTIFICATION &&
+                    entry.evidences.all { it.channel == EvidenceChannel.ANDROID_NOTIFICATION }
+                if (bothNotif) {
+                    val delta = absTimeDeltaMs(entry.occurredAt, signal.occurredAt)
+                    delta != null && delta <= MODE_B_WINDOW_MS
+                } else {
+                    entry.occurredDateKey == signalDateKey
+                }
+            }
+            if (modeBCandidates.size == 1) {
+                return MatchResult(modeBCandidates.first(), "linked_rail_pair")
+            }
+            if (modeBCandidates.size > 1) {
+                val closest = modeBCandidates.minByOrNull { absTimeDeltaMs(it.occurredAt, signal.occurredAt) ?: Long.MAX_VALUE }
+                if (closest != null) return MatchResult(closest, "linked_rail_pair")
+            }
+        }
+
+        // Mode C: Enrichment-only receipt attachment (OUT, ±1 WIB day, platform alias match)
+        if (incomingRole == HandlerRole.ENRICHMENT_ONLY && signal.direction == TransactionDirection.OUT) {
+            val modeCPool = basePool.filter { entry ->
+                val dayDiff = abs(IdrAndWib.diffWibDays(entry.occurredDateKey, signalDateKey))
+                if (dayDiff > 1) return@filter false
+                aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
+                    aliasMatches(entry.merchant, incomingPartnerAliases) ||
+                    entry.evidences.any { aliasMatches(it.claims.paymentRail?.value, incomingPartnerAliases) }
+            }
+            // Priority 1: exact amount
+            val exactHit = modeCPool
+                .filter { it.amount == signal.amount }
+                .minByOrNull { absTimeDeltaMs(it.occurredAt, signal.occurredAt) ?: Long.MAX_VALUE }
+            if (exactHit != null) {
+                return MatchResult(exactHit, "enrichment_receipt")
+            }
+            // Priority 2: bounded fee/voucher/tip tolerance with tight timestamp match
+            val toleranceHits = modeCPool.filter { entry ->
+                val maxDelta = max(5_000L, (entry.amount * 0.10).toLong())
+                val amountOk = abs(entry.amount - signal.amount) <= maxDelta
+                val deltaMs = absTimeDeltaMs(entry.occurredAt, signal.occurredAt)
+                amountOk && deltaMs != null && deltaMs <= MODE_C_TOLERANCE_WINDOW_MS
+            }
+            if (toleranceHits.size == 1) {
+                return MatchResult(toleranceHits.first(), "enrichment_receipt")
+            }
+        }
+
+        // Mode D: Manual-first + bank-later (unambiguous single candidate only)
+        if (incomingRole == HandlerRole.PRIMARY_ACCOUNT) {
+            val manualOnlyHits = basePool.filter { entry ->
+                entry.amount == signal.amount &&
+                    entry.status == EntryStatus.ACTIVE &&
+                    entry.evidences.isNotEmpty() &&
+                    entry.evidences.all { it.channel == EvidenceChannel.MANUAL } &&
+                    entry.occurredDateKey == signalDateKey &&
+                    (absTimeDeltaMs(entry.occurredAt, signal.occurredAt)?.let { it <= MODE_D_WINDOW_MS } ?: false)
+            }
+            if (manualOnlyHits.size == 1) {
+                return MatchResult(manualOnlyHits.first(), "manual_first_bind")
             }
         }
 

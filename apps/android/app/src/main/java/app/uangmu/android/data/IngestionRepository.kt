@@ -293,8 +293,37 @@ class IngestionRepository(private val context: Context) {
             return
         }
 
+        val handler = HandlerRegistry.findById(signal.handlerId)
+        val incomingRole = handler?.role ?: app.uangmu.android.domain.HandlerRole.PRIMARY_ACCOUNT
+        val incomingAliases = handler?.partnerRailAliases.orEmpty()
         val existing = db.listCycleEntriesWithEvidences(cycle.id)
-        val match = Reconciler.findMatchingEntry(cycle.id, signal, existing)
+        val match = Reconciler.findMatchingEntry(
+            cycleId = cycle.id,
+            signal = signal,
+            existingEntries = existing,
+            incomingRole = incomingRole,
+            incomingPartnerAliases = incomingAliases
+        )
+
+        if (match == null && incomingRole == app.uangmu.android.domain.HandlerRole.ENRICHMENT_ONLY) {
+            db.insertSignalLog(
+                HandlerSignalLog(
+                    id = UUID.randomUUID().toString(),
+                    handlerId = signal.handlerId,
+                    channel = signal.channel,
+                    outcome = "unmatched_enrichment",
+                    amount = signal.amount,
+                    merchant = signal.merchant,
+                    reason = "Struk pengaya belum cocok dengan transaksi aktif",
+                    rawSummary = signal.rawSummary,
+                    rawPayload = signal.rawPayload,
+                    linkedEntryId = null,
+                    occurredAt = signal.occurredAt,
+                    createdAt = now
+                )
+            )
+            return
+        }
 
         if (match != null) {
             val evidence = EntryEvidence(

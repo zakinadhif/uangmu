@@ -15,6 +15,7 @@ import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
+import app.uangmu.android.domain.HandlerRole
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.ListenerDiagnostics
@@ -466,6 +467,129 @@ class DomainTests {
                 userEdited = false
             )
         )
+    }
+
+    @Test
+    fun reconcilesCrossHandlerModesAndTightWordBoundaries() {
+        // Word-boundary check: "dana" must NOT match "perdana", while prefixes & full words do
+        assertFalse(Reconciler.merchantsMatch("dana", "perdana"))
+        assertTrue(Reconciler.merchantsMatch("Kopi Kenangan", "KOPI KENANGAN RUKO"))
+        assertTrue(Reconciler.merchantsMatch("Warung Sembako Madur", "Warung Sembako Madura"))
+
+        val jagoNotifEv = EntryEvidence(
+            id = "jago-ev-1",
+            entryId = "gf1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            externalTxId = null,
+            amount = 80_000L,
+            merchant = "GoPay",
+            occurredAt = "2026-10-30T05:00:00.000Z",
+            rawSummary = "Jago via GoPay",
+            rawPayload = "{}",
+            createdAt = "2026-10-30T05:00:00.000Z",
+            archetypeId = "bank_jago.notif.via_partner_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(80_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                occurredAt = FieldClaim("2026-10-30T05:00:00.000Z", FieldPriority.NOTIF_TIMESTAMP),
+                what = FieldClaim("GoPay", FieldPriority.RAIL_FALLBACK),
+                paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                merchantPan = FieldClaim("9360000000000000088", FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val jagoEntry = EntryProjector.project(mkEntry("gf1", 80_000L, "2026-10-30"), listOf(jagoNotifEv))
+
+        // Mode A: merchantPan match
+        val sameHandlerPan = ParsedSignal(
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL,
+            amount = 80_000L,
+            direction = TransactionDirection.OUT,
+            kind = TransactionKind.EXPENSE,
+            merchant = "Completely Different Alias",
+            occurredAt = "2026-10-30T08:00:00.000Z",
+            rawSummary = "email",
+            rawPayload = "{}",
+            claims = EvidenceClaims(merchantPan = FieldClaim("9360000000000000088", FieldPriority.BANK_RECEIPT_FACT))
+        )
+        assertEquals("merchant_pan", Reconciler.findMatchingEntry("c1", sameHandlerPan, listOf(jagoEntry))?.reason)
+
+        // Mode B: Linked-rail GoPay notification within 10 min matches; > 10 min rejected
+        val gopayClose = ParsedSignal(
+            handlerId = "gopay",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            amount = 80_000L,
+            direction = TransactionDirection.OUT,
+            kind = TransactionKind.EXPENSE,
+            merchant = "GoFood · Ayam Geprek Bensu",
+            occurredAt = "2026-10-30T05:00:05.000Z",
+            rawSummary = "GoPay",
+            rawPayload = "{}",
+            claims = EvidenceClaims(
+                amount = FieldClaim(80_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                what = FieldClaim("GoFood · Ayam Geprek Bensu", FieldPriority.RECEIPT_CONTEXT)
+            )
+        )
+        val modeB = Reconciler.findMatchingEntry(
+            "c1", gopayClose, listOf(jagoEntry),
+            incomingRole = HandlerRole.PRIMARY_ACCOUNT,
+            incomingPartnerAliases = setOf("gopay", "gojek")
+        )
+        assertEquals("linked_rail_pair", modeB?.reason)
+        assertEquals("gf1", modeB?.entry?.id)
+
+        val gopayLate = gopayClose.copy(occurredAt = "2026-10-30T05:25:00.000Z")
+        assertNull(
+            Reconciler.findMatchingEntry(
+                "c1", gopayLate, listOf(jagoEntry),
+                incomingRole = HandlerRole.PRIMARY_ACCOUNT,
+                incomingPartnerAliases = setOf("gopay", "gojek")
+            )
+        )
+
+        // Mode C: Enrichment-only Gojek receipt with bounded fee/voucher tolerance
+        val gojekReceipt = ParsedSignal(
+            handlerId = "gojek",
+            channel = EvidenceChannel.EMAIL,
+            amount = 78_000L,
+            direction = TransactionDirection.OUT,
+            kind = TransactionKind.EXPENSE,
+            merchant = "GoFood · Ayam Geprek Bensu",
+            occurredAt = "2026-10-30T05:02:00.000Z",
+            rawSummary = "GoFood receipt",
+            rawPayload = "{}",
+            archetypeId = "gojek.email.gofood_receipt",
+            claims = EvidenceClaims(
+                amount = FieldClaim(78_000L, FieldPriority.RECEIPT_ESTIMATE),
+                what = FieldClaim("GoFood · Ayam Geprek Bensu", FieldPriority.RECEIPT_CONTEXT)
+            )
+        )
+        val modeC = Reconciler.findMatchingEntry(
+            "c1", gojekReceipt, listOf(jagoEntry),
+            incomingRole = HandlerRole.ENRICHMENT_ONLY,
+            incomingPartnerAliases = setOf("gopay", "gojek")
+        )
+        assertEquals("enrichment_receipt", modeC?.reason)
+
+        // Mode D: Manual-first binds only when unambiguous single candidate exists
+        val manualEv1 = EntryEvidence(
+            id = "m-ev-1", entryId = "m1", handlerId = "manual", channel = EvidenceChannel.MANUAL,
+            externalTxId = null, amount = 25_000L, merchant = "Nasi Padang",
+            occurredAt = "2026-10-30T05:00:00.000Z", rawSummary = "m", rawPayload = "{}",
+            createdAt = "2026-10-30T05:00:00.000Z"
+        )
+        val manualEntry1 = mkEntry("m1", 25_000L, "2026-10-30").copy(handlerId = "manual", evidences = listOf(manualEv1))
+        val bankLater = ParsedSignal(
+            handlerId = "bank-jago", channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            amount = 25_000L, direction = TransactionDirection.OUT, kind = TransactionKind.EXPENSE,
+            merchant = "Warung Padang", occurredAt = "2026-10-30T05:05:00.000Z",
+            rawSummary = "b", rawPayload = "{}"
+        )
+        assertEquals("manual_first_bind", Reconciler.findMatchingEntry("c1", bankLater, listOf(manualEntry1))?.reason)
+
+        val manualEv2 = manualEv1.copy(id = "m-ev-2", entryId = "m2")
+        val manualEntry2 = manualEntry1.copy(id = "m2", evidences = listOf(manualEv2))
+        assertNull(Reconciler.findMatchingEntry("c1", bankLater, listOf(manualEntry1, manualEntry2)))
     }
 
     private fun mkEntry(
