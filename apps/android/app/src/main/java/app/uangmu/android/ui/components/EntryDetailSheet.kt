@@ -145,6 +145,29 @@ fun EntryDetailSheet(
                 color = UangmuColors.InkMuted
             )
 
+            if (entry.needsContext && !editing) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            merchantText = ""
+                            amountDigits = entry.amount.toString()
+                            noteText = entry.note.orEmpty()
+                            editing = true
+                        },
+                    border = BorderStroke(1.dp, UangmuColors.BorderStrong)
+                ) {
+                    Text(
+                        text = "Via ${entry.paymentRail ?: entry.merchant} · tambah keterangan?",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = UangmuColors.InkMuted,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = UangmuColors.Border)
             Spacer(Modifier.height(14.dp))
@@ -168,7 +191,8 @@ fun EntryDetailSheet(
                     OutlinedTextField(
                         value = merchantText,
                         onValueChange = { merchantText = it },
-                        label = { Text("Merchant") },
+                        label = { Text("Keterangan / Merchant") },
+                        placeholder = { Text("Untuk apa? (mis. GoFood, parkir)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -282,6 +306,14 @@ fun EntryDetailSheet(
                                     fontWeight = FontWeight.Bold,
                                     color = UangmuColors.Ink
                                 )
+                                if (!ev.archetypeId.isNullOrBlank()) {
+                                    Text(
+                                        text = ev.archetypeId,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = UangmuColors.InkSubtle
+                                    )
+                                }
                                 Text(
                                     text = ev.rawSummary,
                                     style = MaterialTheme.typography.bodySmall,

@@ -411,8 +411,7 @@ private fun UangmuApp() {
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onSaveEdit = { id, amount, merchant, note ->
-                    repo.db.updateEntryDetails(id, amount, merchant, note)
-                    UangmuRunwayWidget.refreshAll(context)
+                    repo.fortifyEntry(id, amount, merchant, note)
                 },
                 onUnmergeEvidence = { ev ->
                     repo.db.unmergeEvidenceIntoNewEntry(ev.id, UUID.randomUUID().toString())

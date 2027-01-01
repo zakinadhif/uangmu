@@ -4,16 +4,22 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import app.uangmu.android.domain.ClaimsCodec
 import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
+import app.uangmu.android.domain.EntryProjector
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.EvidenceClaims
+import app.uangmu.android.domain.FieldClaim
+import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +94,9 @@ class UangmuDatabase private constructor(context: Context) :
                 "external_tx_id" TEXT,
                 "user_edited" INTEGER NOT NULL DEFAULT 0,
                 "note" TEXT,
+                "payment_rail" TEXT,
+                "source_pocket" TEXT,
+                "what_priority" INTEGER NOT NULL DEFAULT 70,
                 "created_at" TEXT NOT NULL,
                 "updated_at" TEXT NOT NULL
             )
@@ -112,6 +121,8 @@ class UangmuDatabase private constructor(context: Context) :
                 "occurred_at" TEXT NOT NULL,
                 "raw_summary" TEXT NOT NULL,
                 "raw_payload" TEXT NOT NULL,
+                "archetype_id" TEXT,
+                "claims_json" TEXT,
                 "created_at" TEXT NOT NULL,
                 FOREIGN KEY ("entry_id") REFERENCES "spending_entries"("id") ON DELETE CASCADE
             )
@@ -189,22 +200,33 @@ class UangmuDatabase private constructor(context: Context) :
         )
     }
 
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        var exists = false
+        db.rawQuery("""PRAGMA table_info("$table")""", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx) == column) {
+                    exists = true
+                    break
+                }
+            }
+        }
+        if (!exists) {
+            db.execSQL("""ALTER TABLE "$table" ADD COLUMN "$column" $definition""")
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
         if (oldVersion < 3) {
-            var hasDailyTarget = false
-            db.rawQuery("""PRAGMA table_info("cycles")""", null).use { c ->
-                val nameIdx = c.getColumnIndex("name")
-                while (c.moveToNext()) {
-                    if (nameIdx >= 0 && c.getString(nameIdx) == "daily_target") {
-                        hasDailyTarget = true
-                        break
-                    }
-                }
-            }
-            if (!hasDailyTarget) {
-                db.execSQL("""ALTER TABLE "cycles" ADD COLUMN "daily_target" INTEGER NOT NULL DEFAULT 0""")
-            }
+            ensureColumn(db, "cycles", "daily_target", "INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 5) {
+            ensureColumn(db, "entry_evidences", "archetype_id", "TEXT")
+            ensureColumn(db, "entry_evidences", "claims_json", "TEXT")
+            ensureColumn(db, "spending_entries", "payment_rail", "TEXT")
+            ensureColumn(db, "spending_entries", "source_pocket", "TEXT")
+            ensureColumn(db, "spending_entries", "what_priority", "INTEGER NOT NULL DEFAULT 70")
         }
     }
 
@@ -362,6 +384,59 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    private fun readEvidenceFromCursor(c: android.database.Cursor): EntryEvidence {
+        val extIdx = c.getColumnIndexOrThrow("external_tx_id")
+        val archIdx = c.getColumnIndex("archetype_id")
+        val claimsIdx = c.getColumnIndex("claims_json")
+        return EntryEvidence(
+            id = c.getString(c.getColumnIndexOrThrow("id")),
+            entryId = c.getString(c.getColumnIndexOrThrow("entry_id")),
+            handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
+            channel = EvidenceChannel.fromValue(c.getString(c.getColumnIndexOrThrow("channel"))),
+            externalTxId = if (c.isNull(extIdx)) null else c.getString(extIdx),
+            amount = c.getLong(c.getColumnIndexOrThrow("amount")),
+            merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
+            occurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at")),
+            rawSummary = c.getString(c.getColumnIndexOrThrow("raw_summary")),
+            rawPayload = c.getString(c.getColumnIndexOrThrow("raw_payload")),
+            createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
+            archetypeId = if (archIdx >= 0 && !c.isNull(archIdx)) c.getString(archIdx) else null,
+            claims = if (claimsIdx >= 0 && !c.isNull(claimsIdx)) ClaimsCodec.decode(c.getString(claimsIdx)) else EvidenceClaims()
+        )
+    }
+
+    private fun readEntryFromCursor(
+        c: android.database.Cursor,
+        evidences: List<EntryEvidence>
+    ): SpendingEntry {
+        val extIdx = c.getColumnIndexOrThrow("external_tx_id")
+        val noteIdx = c.getColumnIndexOrThrow("note")
+        val railIdx = c.getColumnIndex("payment_rail")
+        val pocketIdx = c.getColumnIndex("source_pocket")
+        val prioIdx = c.getColumnIndex("what_priority")
+        return SpendingEntry(
+            id = c.getString(c.getColumnIndexOrThrow("id")),
+            cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
+            handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
+            direction = TransactionDirection.fromValue(c.getString(c.getColumnIndexOrThrow("direction"))),
+            kind = TransactionKind.fromValue(c.getString(c.getColumnIndexOrThrow("kind"))),
+            status = EntryStatus.fromValue(c.getString(c.getColumnIndexOrThrow("status"))),
+            amount = c.getLong(c.getColumnIndexOrThrow("amount")),
+            merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
+            occurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at")),
+            occurredDateKey = c.getString(c.getColumnIndexOrThrow("occurred_date_key")),
+            externalTxId = if (c.isNull(extIdx)) null else c.getString(extIdx),
+            userEdited = c.getInt(c.getColumnIndexOrThrow("user_edited")) == 1,
+            note = if (c.isNull(noteIdx)) null else c.getString(noteIdx),
+            createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
+            updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at")),
+            evidences = evidences,
+            paymentRail = if (railIdx >= 0 && !c.isNull(railIdx)) c.getString(railIdx) else null,
+            sourcePocket = if (pocketIdx >= 0 && !c.isNull(pocketIdx)) c.getString(pocketIdx) else null,
+            whatPriority = if (prioIdx >= 0 && !c.isNull(prioIdx)) c.getInt(prioIdx) else FieldPriority.NOTIF_FACT
+        )
+    }
+
     fun listCycleEntriesWithEvidences(cycleId: String): List<SpendingEntry> {
         val db = readableDatabase
         val evidencesByEntry = mutableMapOf<String, MutableList<EntryEvidence>>()
@@ -376,22 +451,8 @@ class UangmuDatabase private constructor(context: Context) :
             arrayOf(cycleId)
         ).use { c ->
             while (c.moveToNext()) {
-                val entryId = c.getString(c.getColumnIndexOrThrow("entry_id"))
-                val extIdx = c.getColumnIndexOrThrow("external_tx_id")
-                val ev = EntryEvidence(
-                    id = c.getString(c.getColumnIndexOrThrow("id")),
-                    entryId = entryId,
-                    handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
-                    channel = EvidenceChannel.fromValue(c.getString(c.getColumnIndexOrThrow("channel"))),
-                    externalTxId = if (c.isNull(extIdx)) null else c.getString(extIdx),
-                    amount = c.getLong(c.getColumnIndexOrThrow("amount")),
-                    merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
-                    occurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at")),
-                    rawSummary = c.getString(c.getColumnIndexOrThrow("raw_summary")),
-                    rawPayload = c.getString(c.getColumnIndexOrThrow("raw_payload")),
-                    createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
-                )
-                evidencesByEntry.getOrPut(entryId) { mutableListOf() }.add(ev)
+                val ev = readEvidenceFromCursor(c)
+                evidencesByEntry.getOrPut(ev.entryId) { mutableListOf() }.add(ev)
             }
         }
 
@@ -402,28 +463,7 @@ class UangmuDatabase private constructor(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(c.getColumnIndexOrThrow("id"))
-                val extIdx = c.getColumnIndexOrThrow("external_tx_id")
-                val noteIdx = c.getColumnIndexOrThrow("note")
-                entries.add(
-                    SpendingEntry(
-                        id = id,
-                        cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
-                        handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
-                        direction = TransactionDirection.fromValue(c.getString(c.getColumnIndexOrThrow("direction"))),
-                        kind = TransactionKind.fromValue(c.getString(c.getColumnIndexOrThrow("kind"))),
-                        status = EntryStatus.fromValue(c.getString(c.getColumnIndexOrThrow("status"))),
-                        amount = c.getLong(c.getColumnIndexOrThrow("amount")),
-                        merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
-                        occurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at")),
-                        occurredDateKey = c.getString(c.getColumnIndexOrThrow("occurred_date_key")),
-                        externalTxId = if (c.isNull(extIdx)) null else c.getString(extIdx),
-                        userEdited = c.getInt(c.getColumnIndexOrThrow("user_edited")) == 1,
-                        note = if (c.isNull(noteIdx)) null else c.getString(noteIdx),
-                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
-                        updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at")),
-                        evidences = evidencesByEntry[id].orEmpty()
-                    )
-                )
+                entries.add(readEntryFromCursor(c, evidencesByEntry[id].orEmpty()))
             }
         }
         return entries
@@ -444,6 +484,9 @@ class UangmuDatabase private constructor(context: Context) :
             put("external_tx_id", entry.externalTxId)
             put("user_edited", if (entry.userEdited) 1 else 0)
             put("note", entry.note)
+            put("payment_rail", entry.paymentRail)
+            put("source_pocket", entry.sourcePocket)
+            put("what_priority", entry.whatPriority)
             put("created_at", entry.createdAt)
             put("updated_at", entry.updatedAt)
         }
@@ -451,21 +494,139 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    private fun buildEvidenceCv(ev: EntryEvidence): ContentValues = ContentValues().apply {
+        put("id", ev.id)
+        put("entry_id", ev.entryId)
+        put("handler_id", ev.handlerId)
+        put("channel", ev.channel.value)
+        put("external_tx_id", ev.externalTxId)
+        put("amount", ev.amount)
+        put("merchant", ev.merchant)
+        put("occurred_at", ev.occurredAt)
+        put("raw_summary", ev.rawSummary)
+        put("raw_payload", ev.rawPayload)
+        put("archetype_id", ev.archetypeId)
+        put("claims_json", if (ev.claims.isEmpty()) null else ClaimsCodec.encode(ev.claims))
+        put("created_at", ev.createdAt)
+    }
+
     fun insertEvidence(ev: EntryEvidence) {
-        val cv = ContentValues().apply {
-            put("id", ev.id)
-            put("entry_id", ev.entryId)
-            put("handler_id", ev.handlerId)
-            put("channel", ev.channel.value)
-            put("external_tx_id", ev.externalTxId)
-            put("amount", ev.amount)
-            put("merchant", ev.merchant)
-            put("occurred_at", ev.occurredAt)
-            put("raw_summary", ev.rawSummary)
-            put("raw_payload", ev.rawPayload)
-            put("created_at", ev.createdAt)
+        writableDatabase.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+        bumpVersion()
+    }
+
+    private fun reprojectEntryInTx(db: SQLiteDatabase, entryId: String) {
+        val evidences = mutableListOf<EntryEvidence>()
+        db.rawQuery(
+            """SELECT * FROM "entry_evidences" WHERE "entry_id" = ? ORDER BY "created_at" ASC""",
+            arrayOf(entryId)
+        ).use { c ->
+            while (c.moveToNext()) evidences.add(readEvidenceFromCursor(c))
         }
-        writableDatabase.insertOrThrow("entry_evidences", null, cv)
+        var base: SpendingEntry? = null
+        db.rawQuery(
+            """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
+            arrayOf(entryId)
+        ).use { c ->
+            if (c.moveToFirst()) base = readEntryFromCursor(c, evidences)
+        }
+        val current = base ?: return
+        val projected = EntryProjector.project(current, evidences)
+        val cv = ContentValues().apply {
+            put("amount", projected.amount)
+            put("merchant", projected.merchant)
+            put("occurred_at", projected.occurredAt)
+            put("occurred_date_key", projected.occurredDateKey)
+            put("external_tx_id", projected.externalTxId)
+            put("note", projected.note)
+            put("user_edited", if (projected.userEdited) 1 else 0)
+            put("payment_rail", projected.paymentRail)
+            put("source_pocket", projected.sourcePocket)
+            put("what_priority", projected.whatPriority)
+            put("updated_at", IdrAndWib.nowIsoUtc())
+        }
+        db.update("spending_entries", cv, "id = ?", arrayOf(entryId))
+    }
+
+    fun attachEvidenceAndReproject(entryId: String, ev: EntryEvidence) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev.copy(entryId = entryId)))
+            reprojectEntryInTx(db, entryId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun fortifyEntryManual(entryId: String, newAmount: Long, newMerchant: String, newNote: String?) {
+        val db = writableDatabase
+        val now = IdrAndWib.nowIsoUtc()
+        db.beginTransaction()
+        try {
+            val evidences = mutableListOf<EntryEvidence>()
+            db.rawQuery(
+                """SELECT * FROM "entry_evidences" WHERE "entry_id" = ? ORDER BY "created_at" ASC""",
+                arrayOf(entryId)
+            ).use { c ->
+                while (c.moveToNext()) evidences.add(readEvidenceFromCursor(c))
+            }
+            var current: SpendingEntry? = null
+            db.rawQuery(
+                """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
+                arrayOf(entryId)
+            ).use { c ->
+                if (c.moveToFirst()) current = readEntryFromCursor(c, evidences)
+            }
+            val entry = current ?: return
+            val cleanMerchant = newMerchant.trim()
+            val cleanNote = newNote?.trim()?.takeIf { it.isNotEmpty() }
+
+            val amountClaim = if (newAmount > 0L && newAmount != entry.amount) {
+                FieldClaim(newAmount, FieldPriority.USER_EXPLICIT)
+            } else null
+            val whatClaim = if (cleanMerchant.isNotEmpty() && (cleanMerchant != entry.merchant || entry.needsContext)) {
+                FieldClaim(cleanMerchant, FieldPriority.USER_EXPLICIT)
+            } else null
+            val noteClaim = if (cleanNote != null && cleanNote != entry.note) {
+                FieldClaim(cleanNote, FieldPriority.USER_EXPLICIT)
+            } else null
+
+            val sparseClaims = EvidenceClaims(
+                amount = amountClaim,
+                what = whatClaim,
+                note = noteClaim
+            )
+            if (sparseClaims.isEmpty()) return
+
+            val summaryParts = buildList {
+                if (whatClaim != null) add("keterangan: ${whatClaim.value}")
+                if (amountClaim != null) add("nominal: ${IdrAndWib.formatIdr(amountClaim.value)}")
+                if (noteClaim != null) add("catatan: ${noteClaim.value}")
+            }
+            val ev = EntryEvidence(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                handlerId = "manual",
+                channel = EvidenceChannel.MANUAL,
+                externalTxId = null,
+                amount = amountClaim?.value ?: entry.amount,
+                merchant = whatClaim?.value ?: entry.merchant,
+                occurredAt = entry.occurredAt,
+                rawSummary = "Fortifikasi manual · ${summaryParts.joinToString(", ")}",
+                rawPayload = ClaimsCodec.encode(sparseClaims),
+                createdAt = now,
+                archetypeId = "manual.fortification",
+                claims = sparseClaims
+            )
+            db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+            reprojectEntryInTx(db, entryId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         bumpVersion()
     }
 
@@ -525,6 +686,7 @@ class UangmuDatabase private constructor(context: Context) :
         val db = writableDatabase
         db.beginTransaction()
         try {
+            var originalEntryId: String? = null
             var evCycleId: String? = null
             var evHandlerId = ""
             var evDirection = "out"
@@ -544,6 +706,7 @@ class UangmuDatabase private constructor(context: Context) :
                 arrayOf(evidenceId)
             ).use { c ->
                 if (!c.moveToFirst()) return
+                originalEntryId = c.getString(c.getColumnIndexOrThrow("entry_id"))
                 evCycleId = c.getString(c.getColumnIndexOrThrow("cycle_id"))
                 evHandlerId = c.getString(c.getColumnIndexOrThrow("handler_id"))
                 evDirection = c.getString(c.getColumnIndexOrThrow("direction"))
@@ -570,6 +733,9 @@ class UangmuDatabase private constructor(context: Context) :
                 put("external_tx_id", evExtId)
                 put("user_edited", 0)
                 putNull("note")
+                putNull("payment_rail")
+                putNull("source_pocket")
+                put("what_priority", FieldPriority.NOTIF_FACT)
                 put("created_at", now)
                 put("updated_at", now)
             }
@@ -577,6 +743,8 @@ class UangmuDatabase private constructor(context: Context) :
 
             val moveCv = ContentValues().apply { put("entry_id", newEntryId) }
             db.update("entry_evidences", moveCv, "id = ?", arrayOf(evidenceId))
+            reprojectEntryInTx(db, newEntryId)
+            originalEntryId?.let { reprojectEntryInTx(db, it) }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -752,7 +920,7 @@ class UangmuDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         @Volatile
         private var instance: UangmuDatabase? = null

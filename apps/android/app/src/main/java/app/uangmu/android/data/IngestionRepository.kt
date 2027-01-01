@@ -10,8 +10,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.uangmu.android.domain.EntryEvidence
+import app.uangmu.android.domain.EntryProjector
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.EvidenceClaims
+import app.uangmu.android.domain.FieldClaim
+import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
@@ -293,29 +297,22 @@ class IngestionRepository(private val context: Context) {
         val match = Reconciler.findMatchingEntry(cycle.id, signal, existing)
 
         if (match != null) {
-            val mergedMerchant = Reconciler.resolveMergedMerchant(
-                existingMerchant = match.entry.merchant,
-                existingChannels = match.entry.evidences.map { it.channel },
-                incomingMerchant = signal.merchant,
-                incomingChannel = signal.channel,
-                userEdited = match.entry.userEdited
+            val evidence = EntryEvidence(
+                id = UUID.randomUUID().toString(),
+                entryId = match.entry.id,
+                handlerId = signal.handlerId,
+                channel = signal.channel,
+                externalTxId = signal.externalTxId,
+                amount = signal.amount,
+                merchant = signal.merchant,
+                occurredAt = signal.occurredAt,
+                rawSummary = signal.rawSummary,
+                rawPayload = signal.rawPayload,
+                createdAt = now,
+                archetypeId = signal.archetypeId.takeIf { it.isNotBlank() },
+                claims = signal.claims
             )
-            db.insertEvidence(
-                EntryEvidence(
-                    id = UUID.randomUUID().toString(),
-                    entryId = match.entry.id,
-                    handlerId = signal.handlerId,
-                    channel = signal.channel,
-                    externalTxId = signal.externalTxId,
-                    amount = signal.amount,
-                    merchant = signal.merchant,
-                    occurredAt = signal.occurredAt,
-                    rawSummary = signal.rawSummary,
-                    rawPayload = signal.rawPayload,
-                    createdAt = now
-                )
-            )
-            db.updateEntryOnMerge(match.entry.id, mergedMerchant, signal.externalTxId)
+            db.attachEvidenceAndReproject(match.entry.id, evidence)
             db.insertSignalLog(
                 HandlerSignalLog(
                     id = UUID.randomUUID().toString(),
@@ -336,40 +333,41 @@ class IngestionRepository(private val context: Context) {
         }
 
         val entryId = UUID.randomUUID().toString()
-        db.insertSpendingEntry(
-            SpendingEntry(
-                id = entryId,
-                cycleId = cycle.id,
-                handlerId = signal.handlerId,
-                direction = signal.direction,
-                kind = signal.kind,
-                status = EntryStatus.ACTIVE,
-                amount = signal.amount,
-                merchant = signal.merchant,
-                occurredAt = signal.occurredAt,
-                occurredDateKey = IdrAndWib.getWibDateKey(signal.occurredAt),
-                externalTxId = signal.externalTxId,
-                userEdited = false,
-                note = null,
-                createdAt = now,
-                updatedAt = now
-            )
+        val evidence = EntryEvidence(
+            id = UUID.randomUUID().toString(),
+            entryId = entryId,
+            handlerId = signal.handlerId,
+            channel = signal.channel,
+            externalTxId = signal.externalTxId,
+            amount = signal.amount,
+            merchant = signal.merchant,
+            occurredAt = signal.occurredAt,
+            rawSummary = signal.rawSummary,
+            rawPayload = signal.rawPayload,
+            createdAt = now,
+            archetypeId = signal.archetypeId.takeIf { it.isNotBlank() },
+            claims = signal.claims
         )
-        db.insertEvidence(
-            EntryEvidence(
-                id = UUID.randomUUID().toString(),
-                entryId = entryId,
-                handlerId = signal.handlerId,
-                channel = signal.channel,
-                externalTxId = signal.externalTxId,
-                amount = signal.amount,
-                merchant = signal.merchant,
-                occurredAt = signal.occurredAt,
-                rawSummary = signal.rawSummary,
-                rawPayload = signal.rawPayload,
-                createdAt = now
-            )
+        val baseEntry = SpendingEntry(
+            id = entryId,
+            cycleId = cycle.id,
+            handlerId = signal.handlerId,
+            direction = signal.direction,
+            kind = signal.kind,
+            status = EntryStatus.ACTIVE,
+            amount = signal.amount,
+            merchant = signal.merchant,
+            occurredAt = signal.occurredAt,
+            occurredDateKey = IdrAndWib.getWibDateKey(signal.occurredAt),
+            externalTxId = signal.externalTxId,
+            userEdited = false,
+            note = null,
+            createdAt = now,
+            updatedAt = now
         )
+        val projectedEntry = EntryProjector.project(baseEntry, listOf(evidence))
+        db.insertSpendingEntry(projectedEntry)
+        db.insertEvidence(evidence)
         db.insertSignalLog(
             HandlerSignalLog(
                 id = UUID.randomUUID().toString(),
@@ -394,40 +392,53 @@ class IngestionRepository(private val context: Context) {
         val now = IdrAndWib.nowIsoUtc()
         val entryId = UUID.randomUUID().toString()
         val cleanMerchant = merchant.trim().ifBlank { "Pengeluaran Tunai" }
-        db.insertSpendingEntry(
-            SpendingEntry(
-                id = entryId,
-                cycleId = cycle.id,
-                handlerId = "manual",
-                direction = TransactionDirection.OUT,
-                kind = TransactionKind.EXPENSE,
-                status = EntryStatus.ACTIVE,
-                amount = amount,
-                merchant = cleanMerchant,
-                occurredAt = now,
-                occurredDateKey = IdrAndWib.getWibDateKey(now),
-                externalTxId = null,
-                userEdited = true,
-                note = note?.trim()?.takeIf { it.isNotEmpty() },
-                createdAt = now,
-                updatedAt = now
-            )
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        val claims = EvidenceClaims(
+            amount = FieldClaim(amount, FieldPriority.USER_EXPLICIT),
+            occurredAt = FieldClaim(now, FieldPriority.NOTIF_TIMESTAMP),
+            what = FieldClaim(cleanMerchant, FieldPriority.USER_EXPLICIT),
+            note = cleanNote?.let { FieldClaim(it, FieldPriority.USER_EXPLICIT) }
         )
-        db.insertEvidence(
-            EntryEvidence(
-                id = UUID.randomUUID().toString(),
-                entryId = entryId,
-                handlerId = "manual",
-                channel = EvidenceChannel.MANUAL,
-                externalTxId = null,
-                amount = amount,
-                merchant = cleanMerchant,
-                occurredAt = now,
-                rawSummary = "Input manual · ${IdrAndWib.formatIdr(amount)}",
-                rawPayload = """{"source":"manual","amount":$amount,"merchant":"$cleanMerchant"}""",
-                createdAt = now
-            )
+        val evidence = EntryEvidence(
+            id = UUID.randomUUID().toString(),
+            entryId = entryId,
+            handlerId = "manual",
+            channel = EvidenceChannel.MANUAL,
+            externalTxId = null,
+            amount = amount,
+            merchant = cleanMerchant,
+            occurredAt = now,
+            rawSummary = "Input manual · ${IdrAndWib.formatIdr(amount)}",
+            rawPayload = """{"source":"manual","amount":$amount,"merchant":"$cleanMerchant"}""",
+            createdAt = now,
+            archetypeId = "manual.spend",
+            claims = claims
         )
+        val entry = SpendingEntry(
+            id = entryId,
+            cycleId = cycle.id,
+            handlerId = "manual",
+            direction = TransactionDirection.OUT,
+            kind = TransactionKind.EXPENSE,
+            status = EntryStatus.ACTIVE,
+            amount = amount,
+            merchant = cleanMerchant,
+            occurredAt = now,
+            occurredDateKey = IdrAndWib.getWibDateKey(now),
+            externalTxId = null,
+            userEdited = true,
+            note = cleanNote,
+            createdAt = now,
+            updatedAt = now,
+            whatPriority = FieldPriority.USER_EXPLICIT
+        )
+        db.insertSpendingEntry(entry)
+        db.insertEvidence(evidence)
+        UangmuRunwayWidget.refreshAll(context)
+    }
+
+    fun fortifyEntry(entryId: String, amount: Long, merchant: String, note: String?) {
+        db.fortifyEntryManual(entryId, amount, merchant, note)
         UangmuRunwayWidget.refreshAll(context)
     }
 

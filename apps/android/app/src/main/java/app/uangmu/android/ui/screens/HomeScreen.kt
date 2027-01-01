@@ -520,7 +520,8 @@ fun HomeScreen(
                                         )
                                         Text(
                                             text = "${IdrAndWib.formatWibTime(item.occurredAt)} WIB" +
-                                                if (isDisputed) " · Diabaikan" else "",
+                                                (if (isDisputed) " · Diabaikan" else "") +
+                                                (if (!isDisputed && item.needsContext) " · tambah keterangan?" else ""),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = UangmuColors.InkSubtle
                                         )
