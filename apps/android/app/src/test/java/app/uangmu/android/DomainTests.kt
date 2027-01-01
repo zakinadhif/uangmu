@@ -18,6 +18,7 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerRole
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
@@ -1219,5 +1220,37 @@ class DomainTests {
         val emptyJson = LogExporter.buildDebugExportJson(health, emptyList(), emptyList(), "2026-10-30T03:00:00.000Z")
         assertTrue(emptyJson.contains("\"signalLogs\": []"))
         assertTrue(emptyJson.contains("\"diagnosticLogs\": []"))
+    }
+
+    @Test
+    fun evaluatesInlineIdrMathExpressions() {
+        assertEquals(25_000L, InlineMathEvaluator.evaluatePositiveIdr("25000"))
+        assertFalse(InlineMathEvaluator.isMathExpression("25000"))
+
+        assertEquals(24_500L, InlineMathEvaluator.evaluatePositiveIdr("22000 + 2500"))
+        assertTrue(InlineMathEvaluator.isMathExpression("22000 + 2500"))
+        assertEquals(22_000L, InlineMathEvaluator.evaluatePositiveIdr("25000 - 3000"))
+        assertEquals(20_000L, InlineMathEvaluator.evaluatePositiveIdr("18000 + 8000/4"))
+        assertEquals(36_000L, InlineMathEvaluator.evaluatePositiveIdr("(15000 + 3000) * 2"))
+        assertEquals(30_000L, InlineMathEvaluator.evaluatePositiveIdr("15000 × 2"))
+        assertEquals(20_000L, InlineMathEvaluator.evaluatePositiveIdr("80000 ÷ 4"))
+
+        // Indonesian thousands separators and shorthand suffixes
+        assertEquals(24_500L, InlineMathEvaluator.evaluatePositiveIdr("22.000 + 2.500"))
+        assertEquals(1_000_000L, InlineMathEvaluator.evaluatePositiveIdr("1.250.000 - 250.000"))
+        assertEquals(22_500L, InlineMathEvaluator.evaluatePositiveIdr("20k + 2.5k"))
+        assertEquals(22_500L, InlineMathEvaluator.evaluatePositiveIdr("20rb + 2,5rb"))
+        assertEquals(500_000L, InlineMathEvaluator.evaluatePositiveIdr("1,5jt / 3"))
+        assertTrue(InlineMathEvaluator.isMathExpression("20k"))
+        assertEquals(3_333L, InlineMathEvaluator.evaluatePositiveIdr("10000 / 3"))
+
+        // Invalid / negative expressions
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr(""))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("10000 / 0"))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("20000 +"))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("(10000 + 5000"))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("abc"))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("5000 - 10000"))
+        assertNull(InlineMathEvaluator.evaluatePositiveIdr("0"))
     }
 }

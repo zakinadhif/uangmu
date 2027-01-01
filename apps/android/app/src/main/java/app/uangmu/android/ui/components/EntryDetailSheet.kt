@@ -19,8 +19,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -50,6 +48,7 @@ import app.uangmu.android.domain.EntryOverspendImpact
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
@@ -61,6 +60,12 @@ private fun channelLabel(channel: EvidenceChannel): String = when (channel) {
     EvidenceChannel.EMAIL -> "Email Struk"
     EvidenceChannel.MANUAL -> "Input Manual"
 }
+
+private data class TalanganDraftRow(
+    val id: Int,
+    val name: String,
+    val amountExpr: String
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,10 +91,11 @@ fun EntryDetailSheet(
     var expandedEvidenceId by remember(entry.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
     var splitOpen by remember(entry.id) { mutableStateOf(false) }
-    var splitPeople by remember(entry.id) { mutableStateOf(2) }
-    var splitPerFriend by remember(entry.id) { mutableStateOf(true) }
     var splitWhatText by remember(entry.id) { mutableStateOf(if (entry.needsContext) "" else entry.merchant) }
-    var friendNames by remember(entry.id) { mutableStateOf(List(10) { idx -> "Teman ${idx + 1}" }) }
+    var nextDraftRowId by remember(entry.id) { mutableStateOf(2) }
+    var draftRows by remember(entry.id) {
+        mutableStateOf(listOf(TalanganDraftRow(id = 1, name = "Teman 1", amountExpr = "")))
+    }
 
     val isDisputed = entry.status == EntryStatus.DISPUTED
 
@@ -336,8 +342,21 @@ fun EntryDetailSheet(
             }
 
             if (splitOpen) {
-                val (myShare, friendShares) = ReceivableMatcher.computeEqualSplit(entry.amount, splitPeople)
-                val talanganTotal = friendShares.sum()
+                val evaluatedRows = draftRows.map { row ->
+                    val raw = row.amountExpr.trim()
+                    val parsed = if (raw.isEmpty()) null else InlineMathEvaluator.evaluatePositiveIdr(raw)
+                    val invalid = raw.isNotEmpty() && parsed == null
+                    val isExpr = raw.isNotEmpty() && InlineMathEvaluator.isMathExpression(raw)
+                    Triple(row, parsed, invalid to isExpr)
+                }
+                val hasInvalidRow = evaluatedRows.any { it.third.first }
+                val validItems = evaluatedRows.mapNotNull { (row, parsed, _) ->
+                    parsed?.let { row.name.trim().ifBlank { "Teman" } to it }
+                }
+                val talanganTotal = validItems.sumOf { it.second }
+                val myShare = entry.amount - talanganTotal
+                val canSave = validItems.isNotEmpty() && !hasInvalidRow && myShare >= 0L
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -355,73 +374,119 @@ fun EntryDetailSheet(
                         )
                         Spacer(Modifier.height(10.dp))
                     }
+                    Text(
+                        text = "Isi nominal tiap teman. Bisa langsung hitung rumus, mis. 22000+2500, 18k+8k/4, atau (15000+2000)*2.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = UangmuColors.InkMuted
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    evaluatedRows.forEachIndexed { idx, (row, parsed, flags) ->
+                        val (invalid, isExpr) = flags
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = row.name,
+                                onValueChange = { updated ->
+                                    draftRows = draftRows.map {
+                                        if (it.id == row.id) it.copy(name = updated) else it
+                                    }
+                                },
+                                label = { Text("Nama") },
+                                placeholder = { Text("Teman ${idx + 1}") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = row.amountExpr,
+                                onValueChange = { updated ->
+                                    draftRows = draftRows.map {
+                                        if (it.id == row.id) it.copy(amountExpr = updated) else it
+                                    }
+                                },
+                                label = { Text("Nominal / rumus") },
+                                placeholder = { Text("22000+2500") },
+                                singleLine = true,
+                                isError = invalid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                                modifier = Modifier.weight(1.35f)
+                            )
+                            if (draftRows.size > 1) {
+                                TextButton(
+                                    onClick = {
+                                        draftRows = draftRows.filterNot { it.id == row.id }
+                                    }
+                                ) {
+                                    Text("×", fontSize = 18.sp, color = UangmuColors.InkMuted)
+                                }
+                            }
+                        }
+                        if (invalid) {
+                            Text(
+                                text = "Rumus atau nominal tidak valid",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UangmuColors.EatingSavings,
+                                modifier = Modifier.padding(top = 2.dp, start = 4.dp)
+                            )
+                        } else if (parsed != null && isExpr) {
+                            Text(
+                                text = "= ${IdrAndWib.formatIdr(parsed)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = UangmuColors.Healthy,
+                                modifier = Modifier.padding(top = 2.dp, start = 4.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Bagi rata",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = { if (splitPeople > 2) splitPeople-- }) { Text("−") }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "$splitPeople orang",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = { if (splitPeople < 10) splitPeople++ }) { Text("+") }
+                        OutlinedButton(
+                            onClick = {
+                                val id = nextDraftRowId
+                                nextDraftRowId = id + 1
+                                draftRows = draftRows + TalanganDraftRow(
+                                    id = id,
+                                    name = "Teman ${draftRows.size + 1}",
+                                    amountExpr = ""
+                                )
+                            }
+                        ) {
+                            Text("+ Tambah teman")
+                        }
+                        TextButton(
+                            onClick = {
+                                val (_, friendShares) = ReceivableMatcher.computeEqualSplit(
+                                    entry.amount,
+                                    draftRows.size + 1
+                                )
+                                draftRows = draftRows.mapIndexed { idx, row ->
+                                    row.copy(amountExpr = friendShares[idx].toString())
+                                }
+                            }
+                        ) {
+                            Text("Bagi rata", fontWeight = FontWeight.SemiBold, color = UangmuColors.Ink)
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Bagian saya: ${IdrAndWib.formatIdr(myShare)} · Talangan: ${IdrAndWib.formatIdr(talanganTotal)}",
+                        text = if (myShare >= 0L) {
+                            "Bagian saya: ${IdrAndWib.formatIdr(myShare)} · Talangan: ${IdrAndWib.formatIdr(talanganTotal)}"
+                        } else {
+                            "Total talangan melebihi transaksi sebesar ${IdrAndWib.formatIdr(-myShare)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = UangmuColors.InkMuted
+                        color = if (myShare >= 0L) UangmuColors.InkMuted else UangmuColors.EatingSavings
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !splitPerFriend,
-                            onClick = { splitPerFriend = false },
-                            label = { Text("Gabungan") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = UangmuColors.Ink,
-                                selectedLabelColor = Color.White
-                            )
-                        )
-                        FilterChip(
-                            selected = splitPerFriend,
-                            onClick = { splitPerFriend = true },
-                            label = { Text("Per teman") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = UangmuColors.Ink,
-                                selectedLabelColor = Color.White
-                            )
-                        )
-                    }
-                    if (splitPerFriend) {
-                        Spacer(Modifier.height(8.dp))
-                        friendShares.forEachIndexed { idx, share ->
-                            OutlinedTextField(
-                                value = friendNames.getOrElse(idx) { "Teman ${idx + 1}" },
-                                onValueChange = { updated ->
-                                    friendNames = friendNames.toMutableList().also { list ->
-                                        if (idx < list.size) list[idx] = updated
-                                    }
-                                },
-                                label = { Text("Teman ${idx + 1} · ${IdrAndWib.formatIdr(share)}") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
                     Spacer(Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(onClick = { splitOpen = false }, modifier = Modifier.weight(1f)) {
@@ -429,17 +494,12 @@ fun EntryDetailSheet(
                         }
                         Spacer(Modifier.width(10.dp))
                         Button(
+                            enabled = canSave,
                             onClick = {
-                                val items = if (splitPerFriend) {
-                                    friendShares.mapIndexed { idx, amt ->
-                                        friendNames.getOrElse(idx) { "Teman ${idx + 1}" }.trim().ifBlank { "Teman ${idx + 1}" } to amt
-                                    }
-                                } else {
-                                    val label = splitWhatText.trim().ifBlank { entry.merchant }
-                                    listOf("$label · ${friendShares.size} teman" to talanganTotal)
+                                val whatPatch = splitWhatText.trim().takeIf {
+                                    it.isNotEmpty() && (entry.needsContext || it != entry.merchant)
                                 }
-                                val whatPatch = splitWhatText.trim().takeIf { it.isNotEmpty() && (entry.needsContext || it != entry.merchant) }
-                                onSaveTalangan(entry.id, entry.cycleId, whatPatch, items)
+                                onSaveTalangan(entry.id, entry.cycleId, whatPatch, validItems)
                                 splitOpen = false
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -454,7 +514,23 @@ fun EntryDetailSheet(
                 }
             } else {
                 OutlinedButton(
-                    onClick = { splitOpen = true },
+                    onClick = {
+                        if (linkedActive.isNotEmpty()) {
+                            draftRows = linkedActive.mapIndexed { idx, r ->
+                                TalanganDraftRow(
+                                    id = idx + 1,
+                                    name = r.counterparty,
+                                    amountExpr = r.amountTotal.toString()
+                                )
+                            }
+                            nextDraftRowId = linkedActive.size + 1
+                        } else {
+                            draftRows = listOf(TalanganDraftRow(id = 1, name = "Teman 1", amountExpr = ""))
+                            nextDraftRowId = 2
+                        }
+                        splitWhatText = if (entry.needsContext) "" else entry.merchant
+                        splitOpen = true
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (linkedActive.isEmpty()) "Nalangin / bagi tagihan?" else "Atur ulang talangan")
