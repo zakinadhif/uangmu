@@ -107,6 +107,151 @@ class DomainTests {
     }
 
     @Test
+    fun parsesBankJagoViaPartnerNotificationArchetype() {
+        val postedAt = "2026-10-30T05:00:00.000Z"
+
+        // 1. EN screenshot format
+        val enVia = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-1",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've made a transaction of Rp33.300 via GoPay. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(enVia is HandlerParseResult.Parsed)
+        val enViaSig = (enVia as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, enViaSig.kind)
+        assertEquals(TransactionDirection.OUT, enViaSig.direction)
+        assertEquals(33300L, enViaSig.amount)
+        assertEquals("GoPay", enViaSig.merchant)
+
+        // 2. Second EN amount in bigText
+        val enBigText = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-2",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've made a transaction...",
+                bigText = "You've made a transaction of Rp85.490 via GoPay. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(enBigText is HandlerParseResult.Parsed)
+        val enBigSig = (enBigText as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, enBigSig.kind)
+        assertEquals(85490L, enBigSig.amount)
+        assertEquals("GoPay", enBigSig.merchant)
+
+        // 3. ID variants
+        val idVia1 = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-3",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "Kamu telah melakukan transaksi sebesar Rp33.300 via GoPay. Butuh bantuan? Hubungi Tanya Jago di 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(idVia1 is HandlerParseResult.Parsed)
+        val idVia1Sig = (idVia1 as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, idVia1Sig.kind)
+        assertEquals(33300L, idVia1Sig.amount)
+        assertEquals("GoPay", idVia1Sig.merchant)
+
+        val idVia2 = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-4",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "Transaksi sebesar Rp42.500 melalui GoPay berhasil.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(idVia2 is HandlerParseResult.Parsed)
+        val idVia2Sig = (idVia2 as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, idVia2Sig.kind)
+        assertEquals(42500L, idVia2Sig.amount)
+        assertEquals("GoPay", idVia2Sig.merchant)
+
+        // 4. Optional source pocket clause
+        val withPocket = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-5",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've made a transaction of Rp 20.000 from Main Pocket via GoPay.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(withPocket is HandlerParseResult.Parsed)
+        val withPocketSig = (withPocket as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, withPocketSig.kind)
+        assertEquals(20000L, withPocketSig.amount)
+        assertEquals("GoPay", withPocketSig.merchant)
+
+        // 5. Top-up regression check
+        val topUp = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-6",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You have paid Rp 100.000 to GoPay. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(topUp is HandlerParseResult.Parsed)
+        val topUpSig = (topUp as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, topUpSig.kind)
+        assertEquals(100000L, topUpSig.amount)
+        assertEquals("GoPay", topUpSig.merchant)
+
+        // 6. "at" merchant phrasing and timestamp rejection
+        val atMerchant = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-7",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've made a transaction of Rp 50.000 at INDOMARET. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(atMerchant is HandlerParseResult.Parsed)
+        val atMerchantSig = (atMerchant as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, atMerchantSig.kind)
+        assertEquals(50000L, atMerchantSig.amount)
+        assertEquals("INDOMARET", atMerchantSig.merchant)
+
+        val atTime = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-8",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You paid Rp 25.000 at 14:30.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(atTime is HandlerParseResult.Unparsed)
+
+        // 7. Standard paid-to phrasing with Jago footer
+        val paidTo = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "via-9",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You have paid Rp 6.000 to Warung Sembako. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(paidTo is HandlerParseResult.Parsed)
+        val paidToSig = (paidTo as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, paidToSig.kind)
+        assertEquals(6000L, paidToSig.amount)
+        assertEquals("Warung Sembako", paidToSig.merchant)
+    }
+
+    @Test
     fun reconcilesDelayedEmailNonTimingAndNeverSameChannel() {
         val existing = SpendingEntry(
             id = "e1",

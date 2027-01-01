@@ -95,9 +95,21 @@ object BankJagoHandler : SpendHandler {
         """(?:from|dari)\s+(?:a\s+|an\s+|akun\s+)?([^\n.!]+?)(?:\s+(?:to|ke|account)\b|[.!]|$)""",
         RegexOption.IGNORE_CASE
     )
+    private val TOPUP_OR_POCKET_PATTERN = Regex(
+        """\b(?:top\s*up|top-up|isi\s+saldo|pocket|kantong|tabungan)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val VIA_TRANSACTION_PATTERN = Regex(
+        """(?:transaction|payment|purchase|debit|spent|paid|transaksi|bertransaksi|pembayaran|membayar|bayar)\s+(?:(?:of|sebesar)\s+)?(?:Rp|IDR)\.?\s*[\d.,]+\s+(?:(?:from|dari)\s+(?:your\s+)?[^.!?\n]{1,40}?\s+)?(?:via|through|using|melalui|lewat)\s+([^\n!]+?)(?:\s+(?:was\s+successful|is\s+successful|has\s+been\s+completed|berhasil|sukses)\b|\.\s|\.$|!|\n|$)""",
+        RegexOption.IGNORE_CASE
+    )
     private val OUTGOING_PATTERNS = listOf(
         Regex("""(?:paid|sent|dibayar|mengirim)\s+(?:Rp|IDR)\.?\s*[\d.,]+\s+(?:to|ke)\s+([^\n!]+?)(?:\.\s|\.$|!|$)""", RegexOption.IGNORE_CASE),
         Regex("""(?:payment\s+to|pembayaran\s+ke|bayar\s+ke|transfer\s+ke)\s+([^\n!]+?)(?:\.\s|\.$|!|$)""", RegexOption.IGNORE_CASE),
+        Regex(
+            """(?:transaction|payment|purchase|debit|spent|paid|transaksi|bertransaksi|pembayaran|membayar|bayar)\s+(?:(?:of|sebesar)\s+)?(?:Rp|IDR)\.?\s*[\d.,]+\s+(?:at|di)\s+(?!\d{1,2}[:.]\d{2}\b)([^\n!]+?)(?:\s+(?:was\s+successful|is\s+successful|has\s+been\s+completed|berhasil|sukses)\b|\.\s|\.$|!|\n|$)""",
+            RegexOption.IGNORE_CASE
+        ),
         Regex("""\b(?:to|ke)\s+([^\n!]+?)(?:\.\s|\.$|!|$)""", RegexOption.IGNORE_CASE)
     )
 
@@ -399,6 +411,33 @@ object BankJagoHandler : SpendHandler {
                     direction = TransactionDirection.IN,
                     kind = TransactionKind.INCOME,
                     merchant = merchant,
+                    occurredAt = notif.postedAt,
+                    rawSummary = rawSummary,
+                    rawPayload = rawPayload
+                )
+            )
+        }
+
+        // 2b. Partner-channel transaction ("via <Partner>", e.g. linked GoPay purchase)
+        val viaMatch = VIA_TRANSACTION_PATTERN.find(body) ?: VIA_TRANSACTION_PATTERN.find(title)
+        val viaCandidate = viaMatch?.groupValues?.getOrNull(1)?.let(::cleanMerchant).orEmpty()
+        if (viaCandidate.isNotBlank() && !Regex("^(?:your|kantong|pocket)\\b", RegexOption.IGNORE_CASE).containsMatchIn(viaCandidate)) {
+            val kind = if (
+                TOPUP_OR_POCKET_PATTERN.containsMatchIn(viaCandidate) ||
+                Regex("""\b(?:top\s*up|top-up|isi\s+saldo)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+            ) {
+                TransactionKind.TRANSFER
+            } else {
+                TransactionKind.EXPENSE
+            }
+            return HandlerParseResult.Parsed(
+                ParsedSignal(
+                    handlerId = id,
+                    channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                    amount = amount,
+                    direction = TransactionDirection.OUT,
+                    kind = kind,
+                    merchant = viaCandidate,
                     occurredAt = notif.postedAt,
                     rawSummary = rawSummary,
                     rawPayload = rawPayload

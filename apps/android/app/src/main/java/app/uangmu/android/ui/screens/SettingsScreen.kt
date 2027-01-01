@@ -705,7 +705,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Lihat pindah kantong, uang masuk, log diagnostik pendengar, dan simulator.",
+                            text = "Lihat pindah kantong, uang masuk, dan log diagnostik pendengar.",
                             style = MaterialTheme.typography.bodySmall,
                             color = UangmuColors.InkMuted
                         )

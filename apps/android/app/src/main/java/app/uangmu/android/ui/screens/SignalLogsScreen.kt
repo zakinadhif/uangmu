@@ -82,7 +82,6 @@ fun SignalLogsScreen(
     diagnosticLogs: List<DiagnosticLogEntry>,
     listenerHealth: ListenerHealthSnapshot,
     onBack: () -> Unit,
-    onSimulate: (kind: String) -> Unit,
     onDeleteLog: (logId: String, deleteLinkedEntry: Boolean) -> Unit,
     onClearAllLogs: () -> Unit,
     onClearDiagnosticLogs: () -> Unit,
@@ -172,47 +171,6 @@ fun SignalLogsScreen(
             }
 
             if (activeTab == LogsTab.SIGNALS) {
-                item(key = "simulator") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = UangmuColors.Surface),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Simulator Bank Jago (Uji Lokal)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Uji parser notifikasi, penggabungan email non-timing, dan klasifikasi pindah kantong.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = UangmuColors.InkMuted
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(onClick = { onSimulate("qris_notif") }) {
-                                    Text("QRIS Notif (25rb)")
-                                }
-                                OutlinedButton(onClick = { onSimulate("qris_email") }) {
-                                    Text("QRIS Email (25rb)")
-                                }
-                                OutlinedButton(onClick = { onSimulate("pocket_move") }) {
-                                    Text("Pindah Kantong")
-                                }
-                                OutlinedButton(onClick = { onSimulate("incoming") }) {
-                                    Text("Uang Masuk")
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                }
-
                 if (logs.isEmpty()) {
                     item(key = "empty_signals") {
                         Text(

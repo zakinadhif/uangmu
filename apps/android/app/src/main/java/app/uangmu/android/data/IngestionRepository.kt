@@ -9,7 +9,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import app.uangmu.android.domain.BankJagoHandler
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
@@ -19,7 +18,6 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ParsedSignal
-import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
@@ -430,66 +428,6 @@ class IngestionRepository(private val context: Context) {
                 createdAt = now
             )
         )
-        UangmuRunwayWidget.refreshAll(context)
-    }
-
-    fun simulateJagoSignal(kind: String) {
-        val now = IdrAndWib.nowIsoUtc()
-        when (kind) {
-            "qris_notif" -> ingestNotification(
-                RawNotificationInput(
-                    id = UUID.randomUUID().toString(),
-                    packageName = "com.jago.digitalBanking",
-                    title = "Pembayaran berhasil",
-                    text = "Pembayaran Rp 25.000 ke KOPI KENANGAN.",
-                    postedAt = now
-                )
-            )
-            "qris_email" -> {
-                val simEmail = RawEmailInput(
-                    id = UUID.randomUUID().toString(),
-                    messageId = "<sim-${UUID.randomUUID()}@jago.local>",
-                    fromAddress = "noreply@jago.com",
-                    toAddress = "receipts@finci.web.id",
-                    subject = "You have made a payment to KOPI KENANGAN RUKO",
-                    emailDate = now,
-                    htmlBody = """
-                        <html><body>
-                        <p>Hello JOHN DOE,</p>
-                        <table>
-                          <tr><td><p class="transfer-table-title">From</p></td><td><p class="transfer-table-content">500000000001</p></td></tr>
-                          <tr><td><p class="transfer-table-title">To</p></td><td><p class="transfer-table-content">KOPI KENANGAN RUKO</p></td></tr>
-                          <tr><td><p class="transfer-table-title">Amount</p></td><td><p class="transfer-table-content">Rp 25.000</p></td></tr>
-                          <tr><td><p class="transfer-table-title">Transaction Status</p></td><td><p class="transfer-table-content">Successful</p></td></tr>
-                        </table>
-                        </body></html>
-                    """.trimIndent(),
-                    receivedAt = now
-                )
-                val parsed = BankJagoHandler.parseEmail(simEmail)
-                if (parsed is HandlerParseResult.Parsed) {
-                    persistParsedSignal(parsed.signal)
-                }
-            }
-            "pocket_move" -> ingestNotification(
-                RawNotificationInput(
-                    id = UUID.randomUUID().toString(),
-                    packageName = "com.jago.digitalBanking",
-                    title = "Uang berpindah",
-                    text = "Rp 100.000 dipindahkan dari Kantong Utama ke Kantong Harian.",
-                    postedAt = now
-                )
-            )
-            "incoming" -> ingestNotification(
-                RawNotificationInput(
-                    id = UUID.randomUUID().toString(),
-                    packageName = "com.jago.digitalBanking",
-                    title = "Uang masuk",
-                    text = "Kamu menerima Rp 250.000 dari GoPay.",
-                    postedAt = now
-                )
-            )
-        }
         UangmuRunwayWidget.refreshAll(context)
     }
 

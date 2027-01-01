@@ -377,9 +377,6 @@ private fun UangmuApp() {
                 diagnosticLogs = diagnosticLogs,
                 listenerHealth = listenerHealth,
                 onBack = { screen = AppScreen.SETTINGS },
-                onSimulate = { kind ->
-                    scope.launch(Dispatchers.IO) { repo.simulateJagoSignal(kind) }
-                },
                 onDeleteLog = { logId, deleteLinked ->
                     repo.db.deleteSignalLog(logId, deleteLinked)
                     UangmuRunwayWidget.refreshAll(context)
