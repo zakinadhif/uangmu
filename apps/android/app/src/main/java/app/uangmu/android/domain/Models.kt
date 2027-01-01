@@ -5,6 +5,59 @@ enum class InputChannel(val labelId: String) {
     EMAIL("Email")
 }
 
+enum class HandlerRole {
+    PRIMARY_ACCOUNT,
+    ENRICHMENT_ONLY
+}
+
+object FieldPriority {
+    const val RAIL_FALLBACK = 10
+    const val PLATFORM_GENERIC = 30
+    const val RECEIPT_ESTIMATE = 50
+    const val NOTIF_TIMESTAMP = 60
+    const val NOTIF_FACT = 70
+    const val BANK_NOTIF_AMOUNT = 80
+    const val RECEIPT_CONTEXT = 85
+    const val BANK_RECEIPT_FACT = 90
+    const val USER_EXPLICIT = 100
+}
+
+data class FieldClaim<T>(
+    val value: T,
+    val priority: Int
+)
+
+data class EvidenceClaims(
+    val amount: FieldClaim<Long>? = null,
+    val occurredAt: FieldClaim<String>? = null,
+    val what: FieldClaim<String>? = null,
+    val paymentRail: FieldClaim<String>? = null,
+    val sourcePocket: FieldClaim<String>? = null,
+    val destinationPocket: FieldClaim<String>? = null,
+    val externalTxId: FieldClaim<String>? = null,
+    val merchantPan: FieldClaim<String>? = null,
+    val terminalId: FieldClaim<String>? = null,
+    val acquirer: FieldClaim<String>? = null,
+    val merchantLocation: FieldClaim<String>? = null,
+    val tipAmount: FieldClaim<Long>? = null,
+    val note: FieldClaim<String>? = null
+) {
+    fun isEmpty(): Boolean =
+        amount == null &&
+            occurredAt == null &&
+            what == null &&
+            paymentRail == null &&
+            sourcePocket == null &&
+            destinationPocket == null &&
+            externalTxId == null &&
+            merchantPan == null &&
+            terminalId == null &&
+            acquirer == null &&
+            merchantLocation == null &&
+            tipAmount == null &&
+            note == null
+}
+
 enum class EvidenceChannel(val value: String) {
     ANDROID_NOTIFICATION("android_notification"),
     EMAIL("email"),
@@ -89,7 +142,9 @@ data class ParsedSignal(
     val sourcePocket: String? = null,
     val destinationPocket: String? = null,
     val rawSummary: String,
-    val rawPayload: String
+    val rawPayload: String,
+    val archetypeId: String = "",
+    val claims: EvidenceClaims = EvidenceClaims()
 )
 
 sealed interface HandlerParseResult {
@@ -103,6 +158,8 @@ interface SpendHandler {
     val name: String
     val description: String
     val supportedChannels: Set<InputChannel>
+    val role: HandlerRole get() = HandlerRole.PRIMARY_ACCOUNT
+    val partnerRailAliases: Set<String> get() = emptySet()
     val emailSenderAddresses: List<String> get() = emptyList()
     val androidPackageNames: List<String> get() = emptyList()
     fun matchesEmail(email: RawEmailInput): Boolean = false
@@ -136,7 +193,9 @@ data class EntryEvidence(
     val occurredAt: String,
     val rawSummary: String,
     val rawPayload: String,
-    val createdAt: String
+    val createdAt: String,
+    val archetypeId: String? = null,
+    val claims: EvidenceClaims = EvidenceClaims()
 )
 
 data class SpendingEntry(
@@ -155,8 +214,14 @@ data class SpendingEntry(
     val note: String?,
     val createdAt: String,
     val updatedAt: String,
-    val evidences: List<EntryEvidence> = emptyList()
-)
+    val evidences: List<EntryEvidence> = emptyList(),
+    val paymentRail: String? = null,
+    val sourcePocket: String? = null,
+    val whatPriority: Int = FieldPriority.NOTIF_FACT
+) {
+    val needsContext: Boolean
+        get() = whatPriority <= FieldPriority.RAIL_FALLBACK
+}
 
 data class HandlerSignalLog(
     val id: String,

@@ -2,11 +2,16 @@ package app.uangmu.android
 
 import app.uangmu.android.data.PairedInboxState
 import app.uangmu.android.domain.BankJagoHandler
+import app.uangmu.android.domain.ClaimsCodec
 import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
+import app.uangmu.android.domain.EntryProjector
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
+import app.uangmu.android.domain.EvidenceClaims
+import app.uangmu.android.domain.FieldClaim
+import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
@@ -249,6 +254,153 @@ class DomainTests {
         assertEquals(TransactionKind.EXPENSE, paidToSig.kind)
         assertEquals(6000L, paidToSig.amount)
         assertEquals("Warung Sembako", paidToSig.merchant)
+        assertEquals("bank_jago.notif.paid_to_en", paidToSig.archetypeId)
+        assertEquals(FieldPriority.NOTIF_FACT, paidToSig.claims.what?.priority)
+        assertEquals("bank_jago.notif.via_partner_en", enViaSig.archetypeId)
+        assertEquals(FieldPriority.RAIL_FALLBACK, enViaSig.claims.what?.priority)
+        assertEquals("GoPay", enViaSig.claims.paymentRail?.value)
+        assertEquals(FieldPriority.NOTIF_FACT, enViaSig.claims.paymentRail?.priority)
+    }
+
+    @Test
+    fun rejectsLooseSubstringFalsePositivesAndPreservesEmailClaims() {
+        val postedAt = "2026-10-30T05:00:00.000Z"
+
+        val promoTo = BankJagoHandler.parseNotification(
+            RawNotificationInput("fp-1", "com.jago.digitalBanking", "Jago", "Promo cashback Rp 50.000 to claim now.", postedAt = postedAt)
+        )
+        assertTrue(promoTo is HandlerParseResult.Unparsed)
+
+        val bonusReceived = BankJagoHandler.parseNotification(
+            RawNotificationInput("fp-2", "com.jago.digitalBanking", "Jago", "Bonus Rp 10.000 received soon if you invite.", postedAt = postedAt)
+        )
+        assertTrue(bonusReceived is HandlerParseResult.Unparsed)
+
+        val qrisEmail = loadEmailFixture("jago_qris-payment.eml")
+        val qrisSig = (BankJagoHandler.parseEmail(qrisEmail) as HandlerParseResult.Parsed).signal
+        assertEquals("bank_jago.email.tx_summary", qrisSig.archetypeId)
+        assertEquals("9360000000000000088", qrisSig.claims.merchantPan?.value)
+        assertEquals("339907724", qrisSig.claims.terminalId?.value)
+        assertEquals("DANA", qrisSig.claims.acquirer?.value)
+        assertEquals("Kab. Bandung", qrisSig.claims.merchantLocation?.value)
+        assertEquals(0L, qrisSig.claims.tipAmount?.value)
+        assertEquals(FieldPriority.BANK_RECEIPT_FACT, qrisSig.claims.amount?.priority)
+    }
+
+    @Test
+    fun encodesDecodesClaimsAndProjectsByFieldPriority() {
+        val original = EvidenceClaims(
+            amount = FieldClaim(80_000L, FieldPriority.BANK_RECEIPT_FACT),
+            occurredAt = FieldClaim("2026-10-30T05:00:00.000Z", FieldPriority.BANK_RECEIPT_FACT),
+            what = FieldClaim("GoFood \"Ayam\"\\Bensu\nPedas", FieldPriority.USER_EXPLICIT),
+            paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+            sourcePocket = FieldClaim("500000000001", FieldPriority.BANK_RECEIPT_FACT),
+            merchantPan = FieldClaim("9360000000000000088", FieldPriority.BANK_RECEIPT_FACT),
+            tipAmount = FieldClaim(2_000L, FieldPriority.BANK_RECEIPT_FACT),
+            note = FieldClaim("Traktir bareng", FieldPriority.USER_EXPLICIT)
+        )
+        val encoded = ClaimsCodec.encode(original)
+        val decoded = ClaimsCodec.decode(encoded)
+        assertEquals(original, decoded)
+        assertTrue(ClaimsCodec.decode("not json").isEmpty())
+
+        val base = mkEntry("p1", 80_000L, "2026-10-30")
+        val notifEv = EntryEvidence(
+            id = "ev-notif",
+            entryId = "p1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            externalTxId = null,
+            amount = 80_000L,
+            merchant = "GoPay",
+            occurredAt = "2026-10-30T05:00:00.000Z",
+            rawSummary = "notif",
+            rawPayload = "{}",
+            createdAt = "2026-10-30T05:00:00.000Z",
+            archetypeId = "bank_jago.notif.via_partner_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(80_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                occurredAt = FieldClaim("2026-10-30T05:00:00.000Z", FieldPriority.NOTIF_TIMESTAMP),
+                what = FieldClaim("GoPay", FieldPriority.RAIL_FALLBACK),
+                paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+            )
+        )
+        val afterNotif = EntryProjector.project(base, listOf(notifEv))
+        assertTrue(afterNotif.needsContext)
+        assertEquals("GoPay", afterNotif.merchant)
+        assertEquals("GoPay", afterNotif.paymentRail)
+
+        val receiptEv = EntryEvidence(
+            id = "ev-receipt",
+            entryId = "p1",
+            handlerId = "gojek",
+            channel = EvidenceChannel.EMAIL,
+            externalTxId = null,
+            amount = 78_000L,
+            merchant = "GoFood · Ayam Geprek Bensu",
+            occurredAt = "2026-10-30T05:01:00.000Z",
+            rawSummary = "receipt",
+            rawPayload = "{}",
+            createdAt = "2026-10-30T05:01:00.000Z",
+            archetypeId = "gojek.email.gofood_receipt",
+            claims = EvidenceClaims(
+                amount = FieldClaim(78_000L, FieldPriority.RECEIPT_ESTIMATE),
+                what = FieldClaim("GoFood · Ayam Geprek Bensu", FieldPriority.RECEIPT_CONTEXT)
+            )
+        )
+        val afterReceipt = EntryProjector.project(base, listOf(notifEv, receiptEv))
+        assertFalse(afterReceipt.needsContext)
+        assertEquals(80_000L, afterReceipt.amount) // bank notif (80) beats receipt estimate (50)
+        assertEquals("GoFood · Ayam Geprek Bensu", afterReceipt.merchant) // receipt (85) beats rail fallback (10)
+
+        // Sparse manual fortification only claims `what`
+        val manualEv = EntryEvidence(
+            id = "ev-manual",
+            entryId = "p1",
+            handlerId = "manual",
+            channel = EvidenceChannel.MANUAL,
+            externalTxId = null,
+            amount = 80_000L,
+            merchant = "Makan siang bareng",
+            occurredAt = "2026-10-30T05:05:00.000Z",
+            rawSummary = "manual",
+            rawPayload = "{}",
+            createdAt = "2026-10-30T05:05:00.000Z",
+            archetypeId = "manual.fortification",
+            claims = EvidenceClaims(
+                what = FieldClaim("Makan siang bareng", FieldPriority.USER_EXPLICIT)
+            )
+        )
+        val bankEmailEv = EntryEvidence(
+            id = "ev-email",
+            entryId = "p1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL,
+            externalTxId = "TX-99",
+            amount = 80_000L,
+            merchant = "GoPay",
+            occurredAt = "2026-10-30T04:59:00.000Z",
+            rawSummary = "bank email",
+            rawPayload = "{}",
+            createdAt = "2026-10-30T07:00:00.000Z",
+            archetypeId = "bank_jago.email.tx_summary",
+            claims = EvidenceClaims(
+                amount = FieldClaim(80_000L, FieldPriority.BANK_RECEIPT_FACT),
+                occurredAt = FieldClaim("2026-10-30T04:59:00.000Z", FieldPriority.BANK_RECEIPT_FACT),
+                what = FieldClaim("GoPay", FieldPriority.RAIL_FALLBACK),
+                sourcePocket = FieldClaim("500000000001", FieldPriority.BANK_RECEIPT_FACT),
+                externalTxId = FieldClaim("TX-99", FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val projectedAll = EntryProjector.project(base, listOf(notifEv, receiptEv, manualEv, bankEmailEv))
+        assertEquals("Makan siang bareng", projectedAll.merchant)
+        assertEquals("TX-99", projectedAll.externalTxId)
+        assertEquals("500000000001", projectedAll.sourcePocket)
+        assertEquals("2026-10-30T04:59:00.000Z", projectedAll.occurredAt)
+
+        // Unmerging manualEv restores receiptEv's merchant cleanly
+        val afterUnmerge = EntryProjector.project(base, listOf(notifEv, receiptEv, bankEmailEv))
+        assertEquals("GoFood · Ayam Geprek Bensu", afterUnmerge.merchant)
     }
 
     @Test
