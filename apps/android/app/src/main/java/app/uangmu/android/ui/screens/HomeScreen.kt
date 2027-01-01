@@ -66,7 +66,10 @@ fun HomeScreen(
     onOpenManualSpend: () -> Unit,
     onSelectEntry: (SpendingEntry) -> Unit,
     onSelectDateHeader: (dateKey: String) -> Unit,
-    onStartNewCycle: () -> Unit
+    onStartNewCycle: () -> Unit,
+    activeReceivablesTotal: Long = 0L,
+    activeReceivablesCount: Int = 0,
+    onOpenReceivables: () -> Unit = {}
 ) {
     val accent = getHealthAccent(snapshot.health)
     val statusLabel = if (
@@ -421,6 +424,32 @@ fun HomeScreen(
                     }
 
                     Spacer(Modifier.height(24.dp))
+                    if (activeReceivablesTotal > 0L) {
+                        OutlinedCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenReceivables),
+                            border = BorderStroke(1.dp, UangmuColors.BorderStrong),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Piutang aktif · ${IdrAndWib.formatIdr(activeReceivablesTotal)} ($activeReceivablesCount)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = UangmuColors.Ink
+                                )
+                                Text("›", fontSize = 18.sp, color = UangmuColors.InkMuted)
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
                     Text(
                         text = "PENGELUARAN",
                         style = MaterialTheme.typography.labelSmall,
@@ -521,7 +550,8 @@ fun HomeScreen(
                                         Text(
                                             text = "${IdrAndWib.formatWibTime(item.occurredAt)} WIB" +
                                                 (if (isDisputed) " · Diabaikan" else "") +
-                                                (if (!isDisputed && item.needsContext) " · tambah keterangan?" else ""),
+                                                (if (!isDisputed && item.needsContext) " · tambah keterangan?" else "") +
+                                                (if (!isDisputed && item.lentActive > 0L) " · Talangan ${IdrAndWib.formatIdr(item.lentActive)}" else ""),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = UangmuColors.InkSubtle
                                         )

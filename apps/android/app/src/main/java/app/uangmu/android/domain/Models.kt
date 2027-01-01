@@ -100,6 +100,41 @@ enum class EntryStatus(val value: String) {
     }
 }
 
+enum class ReceivableStatus(val value: String) {
+    ACTIVE("active"),
+    SETTLED("settled"),
+    FORGIVEN("forgiven");
+
+    companion object {
+        fun fromValue(raw: String): ReceivableStatus =
+            entries.firstOrNull { it.value == raw } ?: ACTIVE
+    }
+}
+
+data class ReceivableRecord(
+    val id: String,
+    val cycleId: String,
+    val entryId: String,
+    val counterparty: String,
+    val amountTotal: Long,
+    val amountSettled: Long,
+    val status: ReceivableStatus,
+    val createdAt: String,
+    val updatedAt: String
+) {
+    val remainingAmount: Long
+        get() = if (status == ReceivableStatus.ACTIVE) maxOf(0L, amountTotal - amountSettled) else 0L
+}
+
+data class ReceivableSettlement(
+    val id: String,
+    val receivableId: String,
+    val amount: Long,
+    val signalLogId: String?,
+    val note: String?,
+    val createdAt: String
+)
+
 enum class RunwayHealthState {
     HEALTHY,
     SMOOTHING,
@@ -217,7 +252,10 @@ data class SpendingEntry(
     val evidences: List<EntryEvidence> = emptyList(),
     val paymentRail: String? = null,
     val sourcePocket: String? = null,
-    val whatPriority: Int = FieldPriority.NOTIF_FACT
+    val whatPriority: Int = FieldPriority.NOTIF_FACT,
+    val lentTotal: Long = 0L,
+    val lentSettled: Long = 0L,
+    val lentActive: Long = 0L
 ) {
     val needsContext: Boolean
         get() = whatPriority <= FieldPriority.RAIL_FALLBACK

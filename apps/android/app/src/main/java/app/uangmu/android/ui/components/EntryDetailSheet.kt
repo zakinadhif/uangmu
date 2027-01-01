@@ -19,6 +19,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -48,6 +50,9 @@ import app.uangmu.android.domain.EntryOverspendImpact
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ReceivableMatcher
+import app.uangmu.android.domain.ReceivableRecord
+import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.ui.theme.UangmuColors
 
@@ -62,11 +67,15 @@ private fun channelLabel(channel: EvidenceChannel): String = when (channel) {
 fun EntryDetailSheet(
     entry: SpendingEntry,
     impact: EntryOverspendImpact?,
+    receivables: List<ReceivableRecord> = emptyList(),
     onDismiss: () -> Unit,
     onToggleDispute: (entryId: String, nextStatus: EntryStatus) -> Unit,
     onSaveEdit: (entryId: String, amount: Long, merchant: String, note: String?) -> Unit,
     onUnmergeEvidence: (evidence: EntryEvidence) -> Unit,
-    onDeleteEntry: (entryId: String) -> Unit
+    onDeleteEntry: (entryId: String) -> Unit,
+    onSaveTalangan: (entryId: String, cycleId: String, whatLabel: String?, items: List<Pair<String, Long>>) -> Unit = { _, _, _, _ -> },
+    onRepayReceivable: (receivableId: String, amount: Long) -> Unit = { _, _ -> },
+    onForgiveReceivable: (receivableId: String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // Key UI state strictly on entry.id so background syncs never collapse dropdowns or exit edit mode
@@ -76,6 +85,11 @@ fun EntryDetailSheet(
     var noteText by remember(entry.id) { mutableStateOf(entry.note.orEmpty()) }
     var expandedEvidenceId by remember(entry.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
+    var splitOpen by remember(entry.id) { mutableStateOf(false) }
+    var splitPeople by remember(entry.id) { mutableStateOf(2) }
+    var splitPerFriend by remember(entry.id) { mutableStateOf(true) }
+    var splitWhatText by remember(entry.id) { mutableStateOf(if (entry.needsContext) "" else entry.merchant) }
+    var friendNames by remember(entry.id) { mutableStateOf(List(10) { idx -> "Teman ${idx + 1}" }) }
 
     val isDisputed = entry.status == EntryStatus.DISPUTED
 
@@ -269,6 +283,181 @@ fun EntryDetailSheet(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "BAGI TAGIHAN / TALANGAN",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = UangmuColors.InkMuted
+            )
+            Spacer(Modifier.height(8.dp))
+
+            val linkedActive = receivables.filter { it.status == ReceivableStatus.ACTIVE }
+            if (linkedActive.isNotEmpty() && !splitOpen) {
+                linkedActive.forEach { r ->
+                    OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, UangmuColors.Border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = r.counterparty,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = UangmuColors.Ink
+                                )
+                                Text(
+                                    text = "Sisa ${IdrAndWib.formatIdr(r.remainingAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = UangmuColors.InkMuted
+                                )
+                            }
+                            TextButton(onClick = { onRepayReceivable(r.id, r.remainingAmount) }) {
+                                Text("Lunas", fontWeight = FontWeight.Bold, color = UangmuColors.Healthy)
+                            }
+                            TextButton(onClick = { onForgiveReceivable(r.id) }) {
+                                Text("Ikhlaskan", color = UangmuColors.InkMuted)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+
+            if (splitOpen) {
+                val (myShare, friendShares) = ReceivableMatcher.computeEqualSplit(entry.amount, splitPeople)
+                val talanganTotal = friendShares.sum()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(UangmuColors.Surface, RoundedCornerShape(12.dp))
+                        .padding(14.dp)
+                ) {
+                    if (entry.needsContext) {
+                        OutlinedTextField(
+                            value = splitWhatText,
+                            onValueChange = { splitWhatText = it },
+                            label = { Text("Untuk apa? (opsional)") },
+                            placeholder = { Text("mis. GoFood bareng") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Bagi rata",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { if (splitPeople > 2) splitPeople-- }) { Text("−") }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "$splitPeople orang",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { if (splitPeople < 10) splitPeople++ }) { Text("+") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Bagian saya: ${IdrAndWib.formatIdr(myShare)} · Talangan: ${IdrAndWib.formatIdr(talanganTotal)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = UangmuColors.InkMuted
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !splitPerFriend,
+                            onClick = { splitPerFriend = false },
+                            label = { Text("Gabungan") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UangmuColors.Ink,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                        FilterChip(
+                            selected = splitPerFriend,
+                            onClick = { splitPerFriend = true },
+                            label = { Text("Per teman") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UangmuColors.Ink,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                    if (splitPerFriend) {
+                        Spacer(Modifier.height(8.dp))
+                        friendShares.forEachIndexed { idx, share ->
+                            OutlinedTextField(
+                                value = friendNames.getOrElse(idx) { "Teman ${idx + 1}" },
+                                onValueChange = { updated ->
+                                    friendNames = friendNames.toMutableList().also { list ->
+                                        if (idx < list.size) list[idx] = updated
+                                    }
+                                },
+                                label = { Text("Teman ${idx + 1} · ${IdrAndWib.formatIdr(share)}") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { splitOpen = false }, modifier = Modifier.weight(1f)) {
+                            Text("Batal")
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            onClick = {
+                                val items = if (splitPerFriend) {
+                                    friendShares.mapIndexed { idx, amt ->
+                                        friendNames.getOrElse(idx) { "Teman ${idx + 1}" }.trim().ifBlank { "Teman ${idx + 1}" } to amt
+                                    }
+                                } else {
+                                    val label = splitWhatText.trim().ifBlank { entry.merchant }
+                                    listOf("$label · ${friendShares.size} teman" to talanganTotal)
+                                }
+                                val whatPatch = splitWhatText.trim().takeIf { it.isNotEmpty() && (entry.needsContext || it != entry.merchant) }
+                                onSaveTalangan(entry.id, entry.cycleId, whatPatch, items)
+                                splitOpen = false
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = UangmuColors.Ink,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Simpan talangan")
+                        }
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { splitOpen = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (linkedActive.isEmpty()) "Nalangin / bagi tagihan?" else "Atur ulang talangan")
                 }
             }
 

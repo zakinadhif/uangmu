@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.uangmu.android.data.IngestionRepository
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.service.EmailSyncWorker
 import app.uangmu.android.service.ListenerHealthWorker
@@ -35,6 +36,7 @@ import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualSpendSheet
+import app.uangmu.android.ui.components.ReceivablesSheet
 import app.uangmu.android.ui.screens.HomeScreen
 import app.uangmu.android.ui.screens.OnboardingScreen
 import app.uangmu.android.ui.screens.SettingsScreen
@@ -75,6 +77,7 @@ private fun UangmuApp() {
     var summaryIsAutoPopup by remember { mutableStateOf(false) }
     var currentTodayKey by remember { mutableStateOf(IdrAndWib.getWibDateKey()) }
     var manualSheetOpen by remember { mutableStateOf(false) }
+    var receivablesSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf(false) }
     var pairError by remember { mutableStateOf<String?>(null) }
@@ -100,6 +103,13 @@ private fun UangmuApp() {
     val entries = remember(dbVersion, cycle?.id) {
         if (cycle != null) repo.db.listCycleEntriesWithEvidences(cycle.id) else emptyList()
     }
+    val receivables = remember(dbVersion, cycle?.id) {
+        if (cycle != null) repo.db.listCycleReceivables(cycle.id) else emptyList()
+    }
+    val activeReceivables = remember(receivables) {
+        receivables.filter { it.status == ReceivableStatus.ACTIVE }
+    }
+    val settledSignalLogIds = remember(dbVersion) { repo.db.listSettledSignalLogIds() }
     val logs = remember(dbVersion) { repo.db.listSignalLogs(150) }
     val diagnosticLogs = remember(dbVersion) { repo.db.listDiagnosticLogs(150) }
     val listenerHealth = remember(dbVersion, notifAccessEnabled, listenerConnected, batteryOptIgnored) {
@@ -325,7 +335,10 @@ private fun UangmuApp() {
                     selectedSummaryDateKey = dateKey
                     summaryIsAutoPopup = false
                 },
-                onStartNewCycle = ::startFreshCycleFromCurrent
+                onStartNewCycle = ::startFreshCycleFromCurrent,
+                activeReceivablesTotal = activeReceivables.sumOf { it.remainingAmount },
+                activeReceivablesCount = activeReceivables.size,
+                onOpenReceivables = { receivablesSheetOpen = true }
             )
             AppScreen.SETTINGS -> SettingsScreen(
                 cycle = cycle,
@@ -388,7 +401,13 @@ private fun UangmuApp() {
                     repo.db.clearDiagnosticLogs()
                 },
                 onRequestListenerRebind = ::requestListenerRebind,
-                onOpenBatterySettings = ::openBatterySettings
+                onOpenBatterySettings = ::openBatterySettings,
+                activeReceivables = activeReceivables,
+                settledSignalLogIds = settledSignalLogIds,
+                onLinkIncomeToReceivable = { logId, receivableId, amount ->
+                    repo.db.recordReceivableRepayment(receivableId, amount, signalLogId = logId)
+                    UangmuRunwayWidget.refreshAll(context)
+                }
             )
         }
 
@@ -405,6 +424,7 @@ private fun UangmuApp() {
             EntryDetailSheet(
                 entry = selectedEntry,
                 impact = snapshot.entryImpacts[selectedEntry.id],
+                receivables = receivables.filter { it.entryId == selectedEntry.id },
                 onDismiss = { selectedEntryId = null },
                 onToggleDispute = { id, status ->
                     repo.db.setEntryStatus(id, status)
@@ -420,6 +440,38 @@ private fun UangmuApp() {
                 onDeleteEntry = { id ->
                     repo.db.deleteSpendingEntry(id)
                     selectedEntryId = null
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onSaveTalangan = { entryId, cycleId, whatLabel, items ->
+                    repo.db.saveEntryTalanganSplit(entryId, cycleId, whatLabel, items)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onRepayReceivable = { recId, amt ->
+                    repo.db.recordReceivableRepayment(recId, amt)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onForgiveReceivable = { recId ->
+                    repo.db.forgiveReceivable(recId)
+                    UangmuRunwayWidget.refreshAll(context)
+                }
+            )
+        }
+
+        if (receivablesSheetOpen) {
+            ReceivablesSheet(
+                receivables = receivables,
+                entriesById = entries.associateBy { it.id },
+                onDismiss = { receivablesSheetOpen = false },
+                onRepay = { recId, amt ->
+                    repo.db.recordReceivableRepayment(recId, amt)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onForgive = { recId ->
+                    repo.db.forgiveReceivable(recId)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onDelete = { recId ->
+                    repo.db.deleteReceivable(recId)
                     UangmuRunwayWidget.refreshAll(context)
                 }
             )

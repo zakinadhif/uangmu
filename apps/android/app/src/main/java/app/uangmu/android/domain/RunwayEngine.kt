@@ -38,13 +38,14 @@ object RunwayEngine {
         var totalSpent = 0L
 
         for (entry in activeExpenses) {
-            totalSpent += entry.amount
+            val effectiveAmount = max(0L, entry.amount - entry.lentSettled)
+            totalSpent += effectiveAmount
             if (entry.occurredDateKey < cycle.startDateKey) {
-                preStartSpent += entry.amount
+                preStartSpent += effectiveAmount
             }
             when {
-                entry.occurredDateKey < todayDateKey -> spentBeforeToday += entry.amount
-                entry.occurredDateKey == todayDateKey -> spentToday += entry.amount
+                entry.occurredDateKey < todayDateKey -> spentBeforeToday += effectiveAmount
+                entry.occurredDateKey == todayDateKey -> spentToday += effectiveAmount
             }
         }
 
@@ -86,8 +87,9 @@ object RunwayEngine {
             var runningSavings = savingsBuffer
 
             for (entry in dayEntries) {
+                val effectiveAmount = max(0L, entry.amount - entry.lentSettled)
                 val prev = cumulativeSpent
-                cumulativeSpent += entry.amount
+                cumulativeSpent += effectiveAmount
                 val overspendPortion = max(0L, cumulativeSpent - max(startingAllowance, prev))
                 if (overspendPortion > 0L) {
                     val absorbed = min(runningSavings, overspendPortion)

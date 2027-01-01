@@ -52,6 +52,9 @@ import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
+import app.uangmu.android.domain.ReceivableMatch
+import app.uangmu.android.domain.ReceivableMatcher
+import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.ui.theme.UangmuColors
 
 private enum class LogsTab { SIGNALS, DIAGNOSTICS }
@@ -86,12 +89,16 @@ fun SignalLogsScreen(
     onClearAllLogs: () -> Unit,
     onClearDiagnosticLogs: () -> Unit,
     onRequestListenerRebind: () -> Unit,
-    onOpenBatterySettings: () -> Unit
+    onOpenBatterySettings: () -> Unit,
+    activeReceivables: List<ReceivableRecord> = emptyList(),
+    settledSignalLogIds: Set<String> = emptySet(),
+    onLinkIncomeToReceivable: (logId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LogsTab.SIGNALS) }
     var pendingDelete by remember { mutableStateOf<HandlerSignalLog?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var pendingLink by remember { mutableStateOf<Pair<HandlerSignalLog, List<ReceivableMatch>>?>(null) }
 
     val canClearCurrent = when (activeTab) {
         LogsTab.SIGNALS -> logs.isNotEmpty()
@@ -234,6 +241,31 @@ fun SignalLogsScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = UangmuColors.InkSubtle
                                         )
+                                    }
+                                    if (item.outcome == "income" && item.amount != null && item.id !in settledSignalLogIds) {
+                                        val candidates = ReceivableMatcher.findCandidates(item.amount, activeReceivables)
+                                        if (candidates.isNotEmpty()) {
+                                            val top = candidates.first()
+                                            val hintLabel = if (candidates.size == 1) {
+                                                val div = top.divisorHint?.let { " (1/$it)" } ?: ""
+                                                "Pelunasan ${top.receivable.counterparty}$div?"
+                                            } else {
+                                                "Cocokkan pelunasan (${candidates.size})?"
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (candidates.size == 1) {
+                                                        onLinkIncomeToReceivable(item.id, top.receivable.id, item.amount)
+                                                    } else {
+                                                        pendingLink = item to candidates
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(hintLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
                                 }
                                 TextButton(onClick = { pendingDelete = item }) {
@@ -417,6 +449,36 @@ fun SignalLogsScreen(
                 ) {
                     Text("Hapus", color = UangmuColors.EatingSavings, fontWeight = FontWeight.Bold)
                 }
+            }
+        )
+    }
+
+    val linkPair = pendingLink
+    if (linkPair != null) {
+        val (logItem, matches) = linkPair
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            title = { Text("Tautkan pelunasan talangan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    matches.forEach { m ->
+                        val div = m.divisorHint?.let { " · 1/$it" } ?: ""
+                        OutlinedButton(
+                            onClick = {
+                                logItem.amount?.let { amt ->
+                                    onLinkIncomeToReceivable(logItem.id, m.receivable.id, amt)
+                                }
+                                pendingLink = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("${m.receivable.counterparty} (${IdrAndWib.formatIdr(m.receivable.remainingAmount)}$div)")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingLink = null }) { Text("Batal") }
             }
         )
     }

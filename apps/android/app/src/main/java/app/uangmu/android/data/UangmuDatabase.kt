@@ -16,6 +16,8 @@ import app.uangmu.android.domain.FieldClaim
 import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.ReceivableRecord
+import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
@@ -198,6 +200,57 @@ class UangmuDatabase private constructor(context: Context) :
             ON "processed_notification_ids" ("processed_at" DESC)
             """.trimIndent()
         )
+        createReceivablesTables(db)
+    }
+
+    private fun createReceivablesTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "receivables" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "cycle_id" TEXT NOT NULL,
+                "entry_id" TEXT NOT NULL,
+                "counterparty" TEXT NOT NULL,
+                "amount_total" INTEGER NOT NULL,
+                "amount_settled" INTEGER NOT NULL DEFAULT 0,
+                "status" TEXT NOT NULL DEFAULT 'active',
+                "created_at" TEXT NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                FOREIGN KEY ("entry_id") REFERENCES "spending_entries"("id") ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_receivables_cycle_status"
+            ON "receivables" ("cycle_id", "status", "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_receivables_entry"
+            ON "receivables" ("entry_id")
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "receivable_settlements" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "receivable_id" TEXT NOT NULL,
+                "amount" INTEGER NOT NULL,
+                "signal_log_id" TEXT,
+                "note" TEXT,
+                "created_at" TEXT NOT NULL,
+                FOREIGN KEY ("receivable_id") REFERENCES "receivables"("id") ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_settlements_receivable"
+            ON "receivable_settlements" ("receivable_id", "created_at" DESC)
+            """.trimIndent()
+        )
     }
 
     private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -227,6 +280,9 @@ class UangmuDatabase private constructor(context: Context) :
             ensureColumn(db, "spending_entries", "payment_rail", "TEXT")
             ensureColumn(db, "spending_entries", "source_pocket", "TEXT")
             ensureColumn(db, "spending_entries", "what_priority", "INTEGER NOT NULL DEFAULT 70")
+        }
+        if (oldVersion < 6) {
+            createReceivablesTables(db)
         }
     }
 
@@ -456,6 +512,26 @@ class UangmuDatabase private constructor(context: Context) :
             }
         }
 
+        val lentTotalsByEntry = mutableMapOf<String, Triple<Long, Long, Long>>()
+        db.rawQuery(
+            """
+            SELECT "entry_id", "amount_total", "amount_settled", "status"
+            FROM "receivables"
+            WHERE "cycle_id" = ?
+            """.trimIndent(),
+            arrayOf(cycleId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val eId = c.getString(0)
+                val total = c.getLong(1)
+                val settled = c.getLong(2)
+                val status = ReceivableStatus.fromValue(c.getString(3))
+                val active = if (status == ReceivableStatus.ACTIVE) max(0L, total - settled) else 0L
+                val prev = lentTotalsByEntry[eId] ?: Triple(0L, 0L, 0L)
+                lentTotalsByEntry[eId] = Triple(prev.first + total, prev.second + settled, prev.third + active)
+            }
+        }
+
         val entries = mutableListOf<SpendingEntry>()
         db.rawQuery(
             """SELECT * FROM "spending_entries" WHERE "cycle_id" = ? ORDER BY "occurred_at" DESC""",
@@ -463,7 +539,14 @@ class UangmuDatabase private constructor(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(c.getColumnIndexOrThrow("id"))
-                entries.add(readEntryFromCursor(c, evidencesByEntry[id].orEmpty()))
+                val lent = lentTotalsByEntry[id] ?: Triple(0L, 0L, 0L)
+                entries.add(
+                    readEntryFromCursor(c, evidencesByEntry[id].orEmpty()).copy(
+                        lentTotal = lent.first,
+                        lentSettled = lent.second,
+                        lentActive = lent.third
+                    )
+                )
             }
         }
         return entries
@@ -918,9 +1001,170 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    fun listCycleReceivables(cycleId: String): List<ReceivableRecord> {
+        val out = mutableListOf<ReceivableRecord>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "receivables" WHERE "cycle_id" = ? ORDER BY "status" ASC, "created_at" DESC""",
+            arrayOf(cycleId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    ReceivableRecord(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
+                        entryId = c.getString(c.getColumnIndexOrThrow("entry_id")),
+                        counterparty = c.getString(c.getColumnIndexOrThrow("counterparty")),
+                        amountTotal = c.getLong(c.getColumnIndexOrThrow("amount_total")),
+                        amountSettled = c.getLong(c.getColumnIndexOrThrow("amount_settled")),
+                        status = ReceivableStatus.fromValue(c.getString(c.getColumnIndexOrThrow("status"))),
+                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
+                        updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun listSettledSignalLogIds(): Set<String> {
+        val out = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            """SELECT DISTINCT "signal_log_id" FROM "receivable_settlements" WHERE "signal_log_id" IS NOT NULL""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                if (!id.isNullOrBlank()) out.add(id)
+            }
+        }
+        return out
+    }
+
+    fun saveEntryTalanganSplit(
+        entryId: String,
+        cycleId: String,
+        whatLabel: String?,
+        items: List<Pair<String, Long>>
+    ) {
+        val validItems = items.map { it.first.trim().ifBlank { "Teman" } to it.second }.filter { it.second > 0L }
+        if (validItems.isEmpty()) return
+        val now = IdrAndWib.nowIsoUtc()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("receivables", """"entry_id" = ? AND "status" = 'active'""", arrayOf(entryId))
+            for ((name, amt) in validItems) {
+                val cv = ContentValues().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("cycle_id", cycleId)
+                    put("entry_id", entryId)
+                    put("counterparty", name)
+                    put("amount_total", amt)
+                    put("amount_settled", 0L)
+                    put("status", ReceivableStatus.ACTIVE.value)
+                    put("created_at", now)
+                    put("updated_at", now)
+                }
+                db.insertOrThrow("receivables", null, cv)
+            }
+            val cleanWhat = whatLabel?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanWhat != null) {
+                val sparse = EvidenceClaims(what = FieldClaim(cleanWhat, FieldPriority.USER_EXPLICIT))
+                val ev = EntryEvidence(
+                    id = UUID.randomUUID().toString(),
+                    entryId = entryId,
+                    handlerId = "manual",
+                    channel = EvidenceChannel.MANUAL,
+                    externalTxId = null,
+                    amount = 0L,
+                    merchant = cleanWhat,
+                    occurredAt = now,
+                    rawSummary = "Fortifikasi talangan · $cleanWhat",
+                    rawPayload = ClaimsCodec.encode(sparse),
+                    createdAt = now,
+                    archetypeId = "manual.fortification",
+                    claims = sparse
+                )
+                db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+                reprojectEntryInTx(db, entryId)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun recordReceivableRepayment(
+        receivableId: String,
+        amount: Long,
+        signalLogId: String? = null,
+        note: String? = null
+    ) {
+        if (amount <= 0L) return
+        val now = IdrAndWib.nowIsoUtc()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var total = 0L
+            var settled = 0L
+            var found = false
+            db.rawQuery(
+                """SELECT "amount_total", "amount_settled" FROM "receivables" WHERE "id" = ? LIMIT 1""",
+                arrayOf(receivableId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    total = c.getLong(0)
+                    settled = c.getLong(1)
+                    found = true
+                }
+            }
+            if (!found) return
+            val applied = minOf(amount, max(0L, total - settled))
+            if (applied <= 0L) return
+            val newSettled = settled + applied
+            val newStatus = if (newSettled >= total) ReceivableStatus.SETTLED.value else ReceivableStatus.ACTIVE.value
+
+            val sCv = ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("receivable_id", receivableId)
+                put("amount", applied)
+                put("signal_log_id", signalLogId)
+                put("note", note?.trim()?.takeIf { it.isNotEmpty() })
+                put("created_at", now)
+            }
+            db.insertOrThrow("receivable_settlements", null, sCv)
+
+            val rCv = ContentValues().apply {
+                put("amount_settled", newSettled)
+                put("status", newStatus)
+                put("updated_at", now)
+            }
+            db.update("receivables", rCv, "id = ?", arrayOf(receivableId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun forgiveReceivable(receivableId: String) {
+        val cv = ContentValues().apply {
+            put("status", ReceivableStatus.FORGIVEN.value)
+            put("updated_at", IdrAndWib.nowIsoUtc())
+        }
+        writableDatabase.update("receivables", cv, "id = ?", arrayOf(receivableId))
+        bumpVersion()
+    }
+
+    fun deleteReceivable(receivableId: String) {
+        writableDatabase.delete("receivables", "id = ?", arrayOf(receivableId))
+        bumpVersion()
+    }
+
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
 
         @Volatile
         private var instance: UangmuDatabase? = null

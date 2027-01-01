@@ -23,6 +23,9 @@ import app.uangmu.android.domain.ListenerHealthSnapshot
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
+import app.uangmu.android.domain.ReceivableMatcher
+import app.uangmu.android.domain.ReceivableRecord
+import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.RunwayHealthState
@@ -1106,5 +1109,57 @@ class DomainTests {
         assertTrue(report.contains("Standby bucket: RARE"))
         assertTrue(report.contains("PROCESS_EXIT"))
         assertTrue(report.contains("importance=125"))
+    }
+
+    @Test
+    fun splitsAndMatchesGroupNalanginAndRestoresRunwayOnRepayment() {
+        // Equal split exact
+        val (myExact, friendsExact) = ReceivableMatcher.computeEqualSplit(80_000L, 4)
+        assertEquals(20_000L, myExact)
+        assertEquals(listOf(20_000L, 20_000L, 20_000L), friendsExact)
+        assertEquals(80_000L, myExact + friendsExact.sum())
+
+        // Equal split with integer rounding remainder kept on user share
+        val (myRem, friendsRem) = ReceivableMatcher.computeEqualSplit(100_000L, 3)
+        assertEquals(33_334L, myRem)
+        assertEquals(listOf(33_333L, 33_333L), friendsRem)
+        assertEquals(100_000L, myRem + friendsRem.sum())
+
+        val grouped = ReceivableRecord(
+            id = "r-grp", cycleId = "c1", entryId = "gf1",
+            counterparty = "GoFood · 3 teman", amountTotal = 60_000L, amountSettled = 0L,
+            status = ReceivableStatus.ACTIVE, createdAt = "2026-10-01T05:00:00.000Z", updatedAt = "2026-10-01T05:00:00.000Z"
+        )
+        val friendBudi = ReceivableRecord(
+            id = "r-budi", cycleId = "c1", entryId = "gf2",
+            counterparty = "Budi", amountTotal = 20_000L, amountSettled = 0L,
+            status = ReceivableStatus.ACTIVE, createdAt = "2026-10-01T05:01:00.000Z", updatedAt = "2026-10-01T05:01:00.000Z"
+        )
+        val matches = ReceivableMatcher.findCandidates(20_000L, listOf(grouped, friendBudi))
+        assertEquals(2, matches.size)
+        // Exact match ranks ahead of divisor hint
+        assertEquals("r-budi", matches[0].receivable.id)
+        assertTrue(matches[0].isExact)
+        assertEquals("r-grp", matches[1].receivable.id)
+        assertEquals(3, matches[1].divisorHint)
+
+        // RunwayEngine conservation: Rp 80.000 fronted -> 20k repaid -> 20k repaid -> 20k forgiven (stays out)
+        val cycle = CycleConfig(
+            id = "c1", startDateKey = "2026-10-01", targetDateKey = "2026-10-11",
+            totalFunds = 1_000_000L, dailyTarget = 80_000L, savingsTarget = 200_000L,
+            isActive = true, createdAt = "2026-10-01T00:00:00.000Z", updatedAt = "2026-10-01T00:00:00.000Z"
+        )
+        val fronted = mkEntry("gf", 80_000L, "2026-10-01").copy(lentTotal = 60_000L, lentSettled = 0L, lentActive = 60_000L)
+        val snap0 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(fronted), todayDateKey = "2026-10-01")
+        assertEquals(80_000L, snap0.totalSpent)
+
+        val repaidTwo = fronted.copy(lentSettled = 40_000L, lentActive = 20_000L)
+        val snap2 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(repaidTwo), todayDateKey = "2026-10-01")
+        assertEquals(40_000L, snap2.totalSpent)
+
+        // Forgiving remaining 20k does NOT increase lentSettled, so spent stays 40k (20k meal + 20k Berbagi)
+        val forgivenLast = fronted.copy(lentSettled = 40_000L, lentActive = 0L)
+        val snap3 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(forgivenLast), todayDateKey = "2026-10-01")
+        assertEquals(40_000L, snap3.totalSpent)
     }
 }
