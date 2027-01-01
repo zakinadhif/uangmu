@@ -302,7 +302,7 @@ fun OnboardingScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Menangkap notifikasi transaksi Bank Jago langsung di latar belakang.",
+                            text = "Menangkap notifikasi transaksi (Bank Jago, GoPay) langsung di latar belakang.",
                             style = MaterialTheme.typography.bodySmall,
                             color = UangmuColors.InkMuted
                         )

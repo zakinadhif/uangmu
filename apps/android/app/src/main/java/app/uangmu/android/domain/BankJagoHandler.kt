@@ -232,14 +232,17 @@ object BankJagoHandler : SpendHandler {
         RegexOption.IGNORE_CASE
     )
     private val NON_TX_PATTERN = Regex(
-        """\b(?:otp|kode\s+verifikasi|verification\s+code|login|masuk\s+dari\s+perangkat|perangkat\s+baru|new\s+device|pin\s+(?:berubah|diubah|changed)|password|kata\s+sandi|promo|cashback\s+hingga|diskon\s+hingga|undang\s+teman|invite\s+friends|bunga|interest\s+rate)\b""",
+        """\b(?:otp|kode\s+verifikasi|verification\s+code|login|masuk\s+dari\s+perangkat|perangkat\s+baru|new\s+device|pin\s+(?:berubah|diubah|changed)|password|kata\s+sandi|promo|cashback|discounts?|diskon|bonus|voucher|hemat\s+hingga|potongan\s+harga|tap\s+to\s+get|get\s+up\s+to|cek\s+promonya|turun\s+harga|gratis\s+ongkir|undang\s+teman|invite\s+friends|bunga|interest\s+rate)\b""",
         RegexOption.IGNORE_CASE
     )
     private val FAILED_PATTERN = Regex(
         """\b(?:gagal|failed|ditolak|declined|dibatalkan|cancelled)\b""",
         RegexOption.IGNORE_CASE
     )
-    private val RP_AMOUNT_PATTERN = Regex("""(?:Rp|IDR)\.?\s*([\d.,]+)""", RegexOption.IGNORE_CASE)
+    private val RP_AMOUNT_PATTERN = Regex(
+        """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))""",
+        RegexOption.IGNORE_CASE
+    )
     private val NUMERIC_PAN_PATTERN = Regex("""^\d{10,}$""")
 
     // Optional boilerplate prefixes/suffixes for 100% anchored Bank Jago templates
@@ -848,6 +851,10 @@ object BankJagoHandler : SpendHandler {
                     )
                 )
             }
+        }
+
+        if (NON_TX_PATTERN.containsMatchIn(combined)) {
+            return HandlerParseResult.Ignored("Notifikasi non-transaksi (keamanan/promo/info)")
         }
 
         return HandlerParseResult.Unparsed("Format notifikasi Bank Jago belum cocok dengan arketipe yang dikenali")

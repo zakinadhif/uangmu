@@ -481,7 +481,7 @@ fun HomeScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Transaksi Bank Jago akan muncul otomatis di sini, atau tekan + untuk mencatat manual.",
+                                text = "Transaksi otomatis akan muncul di sini, atau tekan + untuk mencatat manual.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = UangmuColors.InkMuted,
                                 textAlign = TextAlign.Center

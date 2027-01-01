@@ -105,7 +105,10 @@ object Reconciler {
         val signalDateKey = IdrAndWib.getWibDateKey(signal.occurredAt)
 
         // Mode A: Same-handler multi-channel (non-timing, exact amount)
-        val modeACandidates = basePool.filter { it.handlerId == signal.handlerId && it.amount == signal.amount }
+        val modeACandidates = basePool.filter { entry ->
+            entry.amount == signal.amount &&
+                (entry.handlerId == signal.handlerId || entry.evidences.any { it.handlerId == signal.handlerId })
+        }
         val incomingRef = signal.externalTxId?.trim()?.lowercase().orEmpty()
         if (incomingRef.isNotEmpty()) {
             for (candidate in modeACandidates) {
@@ -137,19 +140,32 @@ object Reconciler {
         if (incomingRole == HandlerRole.PRIMARY_ACCOUNT && signal.direction == TransactionDirection.OUT) {
             val incomingRail = signal.claims.paymentRail?.value
             val modeBCandidates = basePool.filter { entry ->
-                if (entry.handlerId == signal.handlerId || entry.amount != signal.amount) return@filter false
+                val entryHandlerIds = buildSet {
+                    add(entry.handlerId)
+                    entry.evidences.forEach { add(it.handlerId) }
+                }
+                if (signal.handlerId in entryHandlerIds || entry.amount != signal.amount) return@filter false
                 val entryRailMatchesIncoming =
                     aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
-                        (entry.needsContext && aliasMatches(entry.merchant, incomingPartnerAliases))
+                        (entry.needsContext && aliasMatches(entry.merchant, incomingPartnerAliases)) ||
+                        entry.evidences.any { aliasMatches(it.claims.paymentRail?.value, incomingPartnerAliases) }
+                val entryPartnerAliases = buildSet {
+                    for (hid in entryHandlerIds) {
+                        add(hid)
+                        add(hid.replace('-', ' '))
+                        HandlerRegistry.findById(hid)?.partnerRailAliases?.let(::addAll)
+                    }
+                }
                 val incomingRailMatchesEntry =
                     incomingRail != null && (
-                        aliasMatches(incomingRail, setOf(entry.handlerId, entry.handlerId.replace('-', ' '))) ||
+                        aliasMatches(incomingRail, entryPartnerAliases) ||
                             (entry.paymentRail != null && normalizeMerchantForMatch(incomingRail) == normalizeMerchantForMatch(entry.paymentRail))
                         )
                 if (!entryRailMatchesIncoming && !incomingRailMatchesEntry) return@filter false
 
                 val bothNotif = signal.channel == EvidenceChannel.ANDROID_NOTIFICATION &&
-                    entry.evidences.all { it.channel == EvidenceChannel.ANDROID_NOTIFICATION }
+                    entry.evidences.any { it.channel == EvidenceChannel.ANDROID_NOTIFICATION } &&
+                    entry.evidences.none { it.channel == EvidenceChannel.EMAIL }
                 if (bothNotif) {
                     val delta = absTimeDeltaMs(entry.occurredAt, signal.occurredAt)
                     delta != null && delta <= MODE_B_WINDOW_MS

@@ -566,7 +566,7 @@ class IngestionRepository(private val context: Context) {
                     "Pengingat Realita Pengeluaran",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Notifikasi opsional setelah pengeluaran Bank Jago tercatat."
+                    description = "Notifikasi opsional setelah pengeluaran tercatat."
                 }
                 manager.createNotificationChannel(channel)
             }

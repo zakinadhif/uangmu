@@ -1,7 +1,7 @@
 package app.uangmu.android.domain
 
 object HandlerRegistry {
-    val handlers: List<SpendHandler> = listOf(BankJagoHandler)
+    val handlers: List<SpendHandler> = listOf(BankJagoHandler, GoPayHandler)
 
     fun findById(id: String): SpendHandler? =
         handlers.firstOrNull { it.id == id }

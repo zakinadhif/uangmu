@@ -16,6 +16,12 @@ data class ListenerHealthSnapshot(
 )
 
 object ListenerDiagnostics {
+    const val FLAG_GROUP_SUMMARY = 0x00000200
+    const val FLAG_AUTOGROUP_SUMMARY = 0x00000400
+
+    fun isGroupSummaryFlags(flags: Int): Boolean =
+        (flags and (FLAG_GROUP_SUMMARY or FLAG_AUTOGROUP_SUMMARY)) != 0
+
     fun formatExitReason(reason: Int): String = when (reason) {
         1 -> "EXIT_SELF"
         2 -> "SIGNALED"

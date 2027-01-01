@@ -13,6 +13,7 @@ import app.uangmu.android.domain.EvidenceClaims
 import app.uangmu.android.domain.FieldClaim
 import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.GmailForwardingHelper
+import app.uangmu.android.domain.GoPayHandler
 import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerRole
@@ -278,12 +279,37 @@ class DomainTests {
         val promoTo = BankJagoHandler.parseNotification(
             RawNotificationInput("fp-1", "com.jago.digitalBanking", "Jago", "Promo cashback Rp 50.000 to claim now.", postedAt = postedAt)
         )
-        assertTrue(promoTo is HandlerParseResult.Unparsed)
+        assertTrue(promoTo is HandlerParseResult.Ignored)
 
         val bonusReceived = BankJagoHandler.parseNotification(
             RawNotificationInput("fp-2", "com.jago.digitalBanking", "Jago", "Bonus Rp 10.000 received soon if you invite.", postedAt = postedAt)
         )
-        assertTrue(bonusReceived is HandlerParseResult.Unparsed)
+        assertTrue(bonusReceived is HandlerParseResult.Ignored)
+
+        val shorthandPromo = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                "fp-3",
+                "com.jago.digitalBanking",
+                "Want shopping discounts abroad?",
+                "Tap to get up to a Rp500K bonus to spend overseas",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(shorthandPromo is HandlerParseResult.Ignored)
+
+        val legitBonusMerchant = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                "fp-4",
+                "com.jago.digitalBanking",
+                "Jago",
+                "You have paid Rp 15.000 to Toko Bonus.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(legitBonusMerchant is HandlerParseResult.Parsed)
+        val legitSig = (legitBonusMerchant as HandlerParseResult.Parsed).signal
+        assertEquals(15_000L, legitSig.amount)
+        assertEquals("Toko Bonus", legitSig.merchant)
 
         val qrisEmail = loadEmailFixture("jago_qris-payment.eml")
         val qrisSig = (BankJagoHandler.parseEmail(qrisEmail) as HandlerParseResult.Parsed).signal
@@ -1353,12 +1379,264 @@ class DomainTests {
         )
         assertTrue(SignalReparser.reparse(bodylessEmailLog) is SignalReparseOutcome.StillUnparsed)
 
-        // 5. Truly unrecognized notification remains StillUnparsed
-        val unknownNotif = legacyNotif.copy(
+        // 5. Promo notification reparses to Ignored; truly unrecognized tx remains StillUnparsed
+        val promoNotif = legacyNotif.copy(
             id = "u6",
             rawSummary = "Jago — Promo cashback Rp 50.000 to claim now.",
             rawPayload = """{"title":"Jago","text":"Promo cashback Rp 50.000 to claim now."}"""
         )
+        assertTrue(SignalReparser.reparse(promoNotif) is SignalReparseOutcome.Ignored)
+
+        val unknownNotif = legacyNotif.copy(
+            id = "u7",
+            rawSummary = "Jago — Transaksi debit Rp 50.000 selesai diproses.",
+            rawPayload = """{"title":"Jago","text":"Transaksi debit Rp 50.000 selesai diproses."}"""
+        )
         assertTrue(SignalReparser.reparse(unknownNotif) is SignalReparseOutcome.StillUnparsed)
+    }
+
+    @Test
+    fun parsesGoPayNotificationsAndIgnoresCoinsAndPromos() {
+        val postedAt = "2026-10-30T05:00:00.000Z"
+
+        // Registry resolution & archetype specs
+        val probe = RawNotificationInput("gp-probe", "com.gojek.gopay", "GoPay", "info", postedAt = postedAt)
+        assertEquals(GoPayHandler, HandlerRegistry.findForNotification(probe))
+        assertTrue(GoPayHandler.archetypes.isNotEmpty())
+        assertEquals(GoPayHandler.archetypes.size, GoPayHandler.archetypes.map { it.id }.toSet().size)
+
+        // ID real payment with trailing "- gopay" must be EXPENSE, not TRANSFER
+        val idPaid = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-1",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Hore, kamu berhasil membayar Rp42.200 di Indomaret - gopay!",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(idPaid is HandlerParseResult.Parsed)
+        val idSig = (idPaid as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, idSig.kind)
+        assertEquals(TransactionDirection.OUT, idSig.direction)
+        assertEquals(42_200L, idSig.amount)
+        assertEquals("Indomaret", idSig.merchant)
+        assertEquals("GoPay", idSig.claims.paymentRail?.value)
+        assertEquals("gopay.notif.paid_at_id", idSig.archetypeId)
+        assertEquals(FieldPriority.NOTIF_FACT, idSig.claims.what?.priority)
+
+        // EN variant
+        val enPaid = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-2",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "You've paid Rp 25.000 at Toko Kopi.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(enPaid is HandlerParseResult.Parsed)
+        val enSig = (enPaid as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, enSig.kind)
+        assertEquals(25_000L, enSig.amount)
+        assertEquals("Toko Kopi", enSig.merchant)
+        assertEquals("gopay.notif.paid_at_en", enSig.archetypeId)
+
+        // Generic platform gets PLATFORM_GENERIC priority
+        val genericPlatform = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-3",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Hore, kamu berhasil membayar Rp 30.000 di Gojek!",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(genericPlatform is HandlerParseResult.Parsed)
+        assertEquals(
+            FieldPriority.PLATFORM_GENERIC,
+            (genericPlatform as HandlerParseResult.Parsed).signal.claims.what?.priority
+        )
+
+        // Transfer to another e-wallet stays TRANSFER
+        val walletTransfer = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-4",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Hore, kamu berhasil membayar Rp 50.000 ke OVO!",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(walletTransfer is HandlerParseResult.Parsed)
+        assertEquals(TransactionKind.TRANSFER, (walletTransfer as HandlerParseResult.Parsed).signal.kind)
+
+        // GoPay Coins earned / expired ignored
+        val coinsEarned = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-5",
+                packageName = "com.gojek.gopay",
+                title = "Criiing! Kamu dapet GoPay Coins",
+                text = "Cihuy, kamu dapet 42 GoPay Coins! Klik buat liat detailnya.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(coinsEarned is HandlerParseResult.Ignored)
+
+        val coinsExpired = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-6",
+                packageName = "com.gojek.gopay",
+                title = "GoPay Coins kamu kedaluwarsa",
+                text = "3156 GoPay Coins yang kamu dapet di 2025 udah hangus.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(coinsExpired is HandlerParseResult.Ignored)
+
+        // Promo with shorthand amount ignored
+        val shorthandPromo = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-7",
+                packageName = "com.gojek.gopay",
+                title = "Promo Spesial",
+                text = "Diskon hingga Rp 50rb pakai GoPay",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(shorthandPromo is HandlerParseResult.Ignored)
+
+        // Unrecognized GoPay notification with exact Rp amount stays Unparsed
+        val unrecognized = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-8",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Saldo GoPay kamu berkurang Rp 12.000 untuk transaksi.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(unrecognized is HandlerParseResult.Unparsed)
+    }
+
+    @Test
+    fun reconcilesBankJagoViaGoPayAndGoPayInBothArrivalOrders() {
+        val jagoNotif = (BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "ord-jago",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've made a transaction of Rp42.200 via GoPay. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = "2027-01-01T06:52:27.118Z"
+            )
+        ) as HandlerParseResult.Parsed).signal
+
+        val gopayNotif = (GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "ord-gopay",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Hore, kamu berhasil membayar Rp42.200 di Indomaret - gopay!",
+                postedAt = "2027-01-01T06:52:27.120Z"
+            )
+        ) as HandlerParseResult.Parsed).signal
+
+        fun toEvidence(entryId: String, evId: String, sig: ParsedSignal, createdAt: String) = EntryEvidence(
+            id = evId,
+            entryId = entryId,
+            handlerId = sig.handlerId,
+            channel = sig.channel,
+            externalTxId = sig.externalTxId,
+            amount = sig.amount,
+            merchant = sig.merchant,
+            occurredAt = sig.occurredAt,
+            rawSummary = sig.rawSummary,
+            rawPayload = sig.rawPayload,
+            createdAt = createdAt,
+            archetypeId = sig.archetypeId,
+            claims = sig.claims
+        )
+
+        // Order 1: Bank Jago arrives first, then GoPay enriches merchant
+        val jagoEv1 = toEvidence("e-order1", "ev-j1", jagoNotif, "2027-01-01T06:52:27.118Z")
+        val entryOrder1 = EntryProjector.project(
+            mkEntry("e-order1", 42_200L, "2027-01-01").copy(handlerId = "bank-jago"),
+            listOf(jagoEv1)
+        )
+        assertTrue(entryOrder1.needsContext)
+
+        val match1 = Reconciler.findMatchingEntry(
+            cycleId = "c1",
+            signal = gopayNotif,
+            existingEntries = listOf(entryOrder1),
+            incomingRole = GoPayHandler.role,
+            incomingPartnerAliases = GoPayHandler.partnerRailAliases
+        )
+        assertEquals("linked_rail_pair", match1?.reason)
+        assertEquals("e-order1", match1?.entry?.id)
+
+        val gopayEv1 = toEvidence("e-order1", "ev-g1", gopayNotif, "2027-01-01T06:52:27.120Z")
+        val projectedOrder1 = EntryProjector.project(entryOrder1, listOf(jagoEv1, gopayEv1))
+        assertEquals("Indomaret", projectedOrder1.merchant)
+        assertFalse(projectedOrder1.needsContext)
+
+        // Order 2: GoPay arrives first, then Bank Jago notif merges, then Bank Jago email still matches via Mode A
+        val gopayEv2 = toEvidence("e-order2", "ev-g2", gopayNotif, "2027-01-01T06:52:27.120Z")
+        val entryOrder2 = EntryProjector.project(
+            mkEntry("e-order2", 42_200L, "2027-01-01").copy(handlerId = "gopay"),
+            listOf(gopayEv2)
+        )
+
+        val match2 = Reconciler.findMatchingEntry(
+            cycleId = "c1",
+            signal = jagoNotif,
+            existingEntries = listOf(entryOrder2),
+            incomingRole = BankJagoHandler.role,
+            incomingPartnerAliases = BankJagoHandler.partnerRailAliases
+        )
+        assertEquals("linked_rail_pair", match2?.reason)
+        assertEquals("e-order2", match2?.entry?.id)
+
+        val jagoEv2 = toEvidence("e-order2", "ev-j2", jagoNotif, "2027-01-01T06:52:27.122Z")
+        val mergedOrder2 = EntryProjector.project(entryOrder2, listOf(gopayEv2, jagoEv2))
+        assertEquals("Indomaret", mergedOrder2.merchant)
+        assertFalse(mergedOrder2.needsContext)
+
+        val jagoEmail = ParsedSignal(
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL,
+            amount = 42_200L,
+            direction = TransactionDirection.OUT,
+            kind = TransactionKind.EXPENSE,
+            merchant = "GoPay",
+            occurredAt = "2027-01-01T07:05:00.000Z",
+            externalTxId = "JAGO-TX-42200",
+            rawSummary = "You have made a payment",
+            rawPayload = "{}",
+            archetypeId = "bank_jago.email.tx_summary",
+            claims = EvidenceClaims(
+                amount = FieldClaim(42_200L, FieldPriority.BANK_RECEIPT_FACT),
+                what = FieldClaim("GoPay", FieldPriority.RAIL_FALLBACK),
+                externalTxId = FieldClaim("JAGO-TX-42200", FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val matchEmailModeA = Reconciler.findMatchingEntry(
+            cycleId = "c1",
+            signal = jagoEmail,
+            existingEntries = listOf(mergedOrder2),
+            incomingRole = BankJagoHandler.role,
+            incomingPartnerAliases = BankJagoHandler.partnerRailAliases
+        )
+        assertEquals("attribute_fingerprint", matchEmailModeA?.reason)
+        assertEquals("e-order2", matchEmailModeA?.entry?.id)
+    }
+
+    @Test
+    fun detectsGroupSummaryNotificationFlags() {
+        assertTrue(ListenerDiagnostics.isGroupSummaryFlags(1808)) // 0x710 from Samsung logs
+        assertTrue(ListenerDiagnostics.isGroupSummaryFlags(ListenerDiagnostics.FLAG_GROUP_SUMMARY))
+        assertTrue(ListenerDiagnostics.isGroupSummaryFlags(ListenerDiagnostics.FLAG_AUTOGROUP_SUMMARY))
+        assertFalse(ListenerDiagnostics.isGroupSummaryFlags(16)) // FLAG_AUTO_CANCEL only
+        assertFalse(ListenerDiagnostics.isGroupSummaryFlags(0))
     }
 }

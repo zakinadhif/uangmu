@@ -40,7 +40,10 @@ class UangmuNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         val trackedPackages = HandlerRegistry.allAndroidPackages()
         val activeList = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
-        val trackedActive = activeList.filter { it.packageName in trackedPackages }
+        val trackedActive = activeList.filter {
+            it.packageName in trackedPackages &&
+                !ListenerDiagnostics.isGroupSummaryFlags(it.notification?.flags ?: 0)
+        }
         NotificationListenerHealth.markConnected(applicationContext, trackedActive.size)
 
         if (trackedActive.isNotEmpty()) {
@@ -86,13 +89,25 @@ class UangmuNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
         if (pkg !in HandlerRegistry.allAndroidPackages()) return
+        val notifFlags = sbn.notification?.flags ?: 0
+        if (ListenerDiagnostics.isGroupSummaryFlags(notifFlags)) return
 
         NotificationListenerHealth.recordNotificationReceived(applicationContext, pkg)
 
         val extras = sbn.notification?.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        val rawText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val rawBigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        val textLinesFallback = if (rawText.isEmpty() && rawBigText.isNullOrBlank()) {
+            extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
+                ?.joinToString("\n")
+                ?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val text = rawText.ifEmpty { textLinesFallback.orEmpty() }
+        val bigText = rawBigText?.takeIf { it.isNotBlank() } ?: textLinesFallback
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
 
         if (extras == null || (title.isEmpty() && text.isEmpty() && bigText.isNullOrBlank())) {
@@ -101,7 +116,7 @@ class UangmuNotificationListenerService : NotificationListenerService() {
                 eventType = "NOTIF_DROPPED",
                 level = "warn",
                 message = "Notifikasi $pkg dilewati (judul & isi kosong)",
-                details = "pkg=$pkg, hasExtras=${extras != null}, flags=${sbn.notification?.flags ?: 0}, catchup=$fromCatchup"
+                details = "pkg=$pkg, hasExtras=${extras != null}, flags=$notifFlags, catchup=$fromCatchup"
             )
             return
         }
