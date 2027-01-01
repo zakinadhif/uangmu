@@ -424,32 +424,38 @@ fun HomeScreen(
                     }
 
                     Spacer(Modifier.height(24.dp))
-                    if (activeReceivablesTotal > 0L) {
-                        OutlinedCard(
+                    val hasActiveReceivables = activeReceivablesTotal > 0L
+                    OutlinedCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenReceivables),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasActiveReceivables) UangmuColors.BorderStrong else UangmuColors.Border
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onOpenReceivables),
-                            border = BorderStroke(1.dp, UangmuColors.BorderStrong),
-                            shape = RoundedCornerShape(12.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Piutang aktif · ${IdrAndWib.formatIdr(activeReceivablesTotal)} ($activeReceivablesCount)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = UangmuColors.Ink
-                                )
-                                Text("›", fontSize = 18.sp, color = UangmuColors.InkMuted)
-                            }
+                            Text(
+                                text = if (hasActiveReceivables) {
+                                    "Piutang aktif · ${IdrAndWib.formatIdr(activeReceivablesTotal)} ($activeReceivablesCount)"
+                                } else {
+                                    "Piutang & Talangan · Rp 0"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasActiveReceivables) UangmuColors.Ink else UangmuColors.InkMuted
+                            )
+                            Text("›", fontSize = 18.sp, color = UangmuColors.InkMuted)
                         }
-                        Spacer(Modifier.height(16.dp))
                     }
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = "PENGELUARAN",
                         style = MaterialTheme.typography.labelSmall,
