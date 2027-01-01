@@ -30,6 +30,7 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.RunwayEngine
+import app.uangmu.android.domain.SignalReparseOutcome
 import app.uangmu.android.service.EmailSyncWorker
 import app.uangmu.android.service.ListenerHealthWorker
 import app.uangmu.android.service.NotificationListenerHealth
@@ -434,6 +435,27 @@ private fun UangmuApp() {
                 },
                 onLoadExportSnapshot = {
                     repo.db.listSignalLogs(500) to repo.db.listDiagnosticLogs(500)
+                },
+                onReparseLog = { logId ->
+                    scope.launch {
+                        val outcome = withContext(Dispatchers.IO) { repo.reparseSignalLog(logId) }
+                        val msg = when (outcome) {
+                            is SignalReparseOutcome.Parsed ->
+                                "Berhasil di-parse: ${IdrAndWib.formatIdr(outcome.signal.amount)} · ${outcome.signal.merchant}"
+                            is SignalReparseOutcome.Ignored ->
+                                "Diabaikan: ${outcome.reason}"
+                            is SignalReparseOutcome.StillUnparsed ->
+                                "Masih belum cocok: ${outcome.reason}"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onReparseAllUnparsed = {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { repo.reparseAllUnparsedSignals() }
+                        val msg = "Selesai: ${res.parsed} berhasil, ${res.ignored} diabaikan, ${res.stillUnparsed} masih belum cocok"
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
                 }
             )
         }

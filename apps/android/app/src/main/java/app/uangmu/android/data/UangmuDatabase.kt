@@ -910,6 +910,56 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    private fun readSignalLogFromCursor(c: android.database.Cursor): HandlerSignalLog {
+        val amtIdx = c.getColumnIndexOrThrow("amount")
+        val merIdx = c.getColumnIndexOrThrow("merchant")
+        val rsnIdx = c.getColumnIndexOrThrow("reason")
+        val lnkIdx = c.getColumnIndexOrThrow("linked_entry_id")
+        return HandlerSignalLog(
+            id = c.getString(c.getColumnIndexOrThrow("id")),
+            handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
+            channel = EvidenceChannel.fromValue(c.getString(c.getColumnIndexOrThrow("channel"))),
+            outcome = c.getString(c.getColumnIndexOrThrow("outcome")),
+            amount = if (c.isNull(amtIdx)) null else c.getLong(amtIdx),
+            merchant = if (c.isNull(merIdx)) null else c.getString(merIdx),
+            reason = if (c.isNull(rsnIdx)) null else c.getString(rsnIdx),
+            rawSummary = c.getString(c.getColumnIndexOrThrow("raw_summary")),
+            rawPayload = c.getString(c.getColumnIndexOrThrow("raw_payload")),
+            linkedEntryId = if (c.isNull(lnkIdx)) null else c.getString(lnkIdx),
+            occurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at")),
+            createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
+        )
+    }
+
+    fun getSignalLogById(logId: String): HandlerSignalLog? {
+        readableDatabase.rawQuery(
+            """SELECT * FROM "handler_signal_logs" WHERE "id" = ? LIMIT 1""",
+            arrayOf(logId)
+        ).use { c ->
+            return if (c.moveToFirst()) readSignalLogFromCursor(c) else null
+        }
+    }
+
+    fun listUnparsedSignalLogs(limit: Int = 200): List<HandlerSignalLog> {
+        val out = mutableListOf<HandlerSignalLog>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "handler_signal_logs" WHERE "outcome" = 'unparsed' ORDER BY "created_at" ASC LIMIT ?""",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(readSignalLogFromCursor(c))
+        }
+        return out
+    }
+
+    fun updateSignalLogOutcome(logId: String, outcome: String, reason: String?) {
+        val cv = ContentValues().apply {
+            put("outcome", outcome)
+            if (reason != null) put("reason", reason) else putNull("reason")
+        }
+        writableDatabase.update("handler_signal_logs", cv, "id = ?", arrayOf(logId))
+        bumpVersion()
+    }
+
     fun hasProcessedNotification(notificationId: String): Boolean {
         readableDatabase.rawQuery(
             """SELECT 1 FROM "processed_notification_ids" WHERE "notification_id" = ? LIMIT 1""",

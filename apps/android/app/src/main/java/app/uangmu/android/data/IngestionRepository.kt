@@ -25,6 +25,8 @@ import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
+import app.uangmu.android.domain.SignalReparseOutcome
+import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
@@ -97,7 +99,7 @@ class IngestionRepository(private val context: Context) {
                         merchant = null,
                         reason = result.reason,
                         rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
-                        rawPayload = """{"title":"${notif.title}","text":"${notif.text}"}""",
+                        rawPayload = SignalReparser.encodeNotificationPayload(notif),
                         linkedEntryId = null,
                         occurredAt = notif.postedAt,
                         createdAt = now
@@ -115,7 +117,7 @@ class IngestionRepository(private val context: Context) {
                         merchant = null,
                         reason = result.reason,
                         rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
-                        rawPayload = """{"title":"${notif.title}","text":"${notif.text}"}""",
+                        rawPayload = SignalReparser.encodeNotificationPayload(notif),
                         linkedEntryId = null,
                         occurredAt = notif.postedAt,
                         createdAt = now
@@ -175,7 +177,7 @@ class IngestionRepository(private val context: Context) {
                             merchant = null,
                             reason = """Belum ada handler untuk pengirim "${email.fromAddress.ifBlank { "unknown" }}"""",
                             rawSummary = email.subject ?: email.fromAddress,
-                            rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                            rawPayload = SignalReparser.encodeEmailPayload(email),
                             linkedEntryId = null,
                             occurredAt = email.receivedAt.ifBlank { now },
                             createdAt = now
@@ -192,7 +194,7 @@ class IngestionRepository(private val context: Context) {
                             merchant = null,
                             reason = "Handler ${handler.name} sedang nonaktif",
                             rawSummary = email.subject ?: email.fromAddress,
-                            rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                            rawPayload = SignalReparser.encodeEmailPayload(email),
                             linkedEntryId = null,
                             occurredAt = email.receivedAt.ifBlank { now },
                             createdAt = now
@@ -211,7 +213,7 @@ class IngestionRepository(private val context: Context) {
                                 merchant = null,
                                 reason = result.reason,
                                 rawSummary = email.subject ?: email.fromAddress,
-                                rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                                rawPayload = SignalReparser.encodeEmailPayload(email),
                                 linkedEntryId = null,
                                 occurredAt = email.receivedAt.ifBlank { now },
                                 createdAt = now
@@ -227,7 +229,7 @@ class IngestionRepository(private val context: Context) {
                                 merchant = null,
                                 reason = result.reason,
                                 rawSummary = email.subject ?: email.fromAddress,
-                                rawPayload = """{"from":"${email.fromAddress}","subject":"${email.subject.orEmpty()}"}""",
+                                rawPayload = SignalReparser.encodeEmailPayload(email),
                                 linkedEntryId = null,
                                 occurredAt = email.receivedAt.ifBlank { now },
                                 createdAt = now
@@ -469,6 +471,54 @@ class IngestionRepository(private val context: Context) {
     fun fortifyEntry(entryId: String, amount: Long, merchant: String, note: String?) {
         db.fortifyEntryManual(entryId, amount, merchant, note)
         UangmuRunwayWidget.refreshAll(context)
+    }
+
+    data class BatchReparseResult(
+        val total: Int,
+        val parsed: Int,
+        val ignored: Int,
+        val stillUnparsed: Int
+    )
+
+    fun reparseSignalLog(logId: String): SignalReparseOutcome = synchronized(INGEST_LOCK) {
+        val log = db.getSignalLogById(logId)
+            ?: return SignalReparseOutcome.StillUnparsed("Log tidak ditemukan")
+        val outcome = SignalReparser.reparse(log)
+        when (outcome) {
+            is SignalReparseOutcome.Parsed -> {
+                persistParsedSignal(outcome.signal)
+                db.deleteSignalLog(log.id, deleteLinkedEntry = false)
+                safeRefreshWidget()
+            }
+            is SignalReparseOutcome.Ignored -> {
+                db.updateSignalLogOutcome(log.id, "ignored", outcome.reason)
+            }
+            is SignalReparseOutcome.StillUnparsed -> {
+                db.updateSignalLogOutcome(log.id, "unparsed", outcome.reason)
+            }
+        }
+        outcome
+    }
+
+    fun reparseAllUnparsedSignals(): BatchReparseResult = synchronized(INGEST_LOCK) {
+        val unparsedLogs = db.listUnparsedSignalLogs()
+        var parsed = 0
+        var ignored = 0
+        var stillUnparsed = 0
+        for (log in unparsedLogs) {
+            when (reparseSignalLog(log.id)) {
+                is SignalReparseOutcome.Parsed -> parsed++
+                is SignalReparseOutcome.Ignored -> ignored++
+                is SignalReparseOutcome.StillUnparsed -> stillUnparsed++
+            }
+        }
+        safeRefreshWidget()
+        BatchReparseResult(
+            total = unparsedLogs.size,
+            parsed = parsed,
+            ignored = ignored,
+            stillUnparsed = stillUnparsed
+        )
     }
 
     private fun maybePostRealityCheck(cycleId: String, signal: ParsedSignal) {

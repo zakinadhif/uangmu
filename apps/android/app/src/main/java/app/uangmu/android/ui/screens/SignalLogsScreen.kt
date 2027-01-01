@@ -30,6 +30,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,7 +98,9 @@ fun SignalLogsScreen(
     activeReceivables: List<ReceivableRecord> = emptyList(),
     settledSignalLogIds: Set<String> = emptySet(),
     onLinkIncomeToReceivable: (logId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> },
-    onLoadExportSnapshot: () -> Pair<List<HandlerSignalLog>, List<DiagnosticLogEntry>> = { logs to diagnosticLogs }
+    onLoadExportSnapshot: () -> Pair<List<HandlerSignalLog>, List<DiagnosticLogEntry>> = { logs to diagnosticLogs },
+    onReparseLog: (logId: String) -> Unit = {},
+    onReparseAllUnparsed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LogsTab.SIGNALS) }
@@ -224,6 +227,37 @@ fun SignalLogsScreen(
             }
 
             if (activeTab == LogsTab.SIGNALS) {
+                val unparsedCount = logs.count { it.outcome == "unparsed" }
+                if (unparsedCount > 0) {
+                    item(key = "reparse_banner") {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$unparsedCount sinyal belum terbaca",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = UangmuColors.Ink
+                                )
+                                OutlinedButton(
+                                    onClick = onReparseAllUnparsed,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Parse ulang semua", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
                 if (logs.isEmpty()) {
                     item(key = "empty_signals") {
                         Text(
@@ -287,6 +321,15 @@ fun SignalLogsScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = UangmuColors.InkSubtle
                                         )
+                                    }
+                                    if (item.outcome == "unparsed") {
+                                        Spacer(Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = { onReparseLog(item.id) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Parse ulang", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                     if (item.outcome == "income" && item.amount != null && item.id !in settledSignalLogIds) {
                                         val candidates = ReceivableMatcher.findCandidates(item.amount, activeReceivables)

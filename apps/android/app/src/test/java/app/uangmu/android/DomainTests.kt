@@ -32,6 +32,8 @@ import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.RunwayHealthState
+import app.uangmu.android.domain.SignalReparseOutcome
+import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
@@ -1269,5 +1271,94 @@ class DomainTests {
         val txSummary = specs.first { it.id == "bank_jago.email.tx_summary" }
         assertTrue(txSummary.fieldPriorities.contains("amount" to FieldPriority.BANK_RECEIPT_FACT))
         assertTrue(txSummary.fieldPriorities.contains("merchantPan" to FieldPriority.BANK_RECEIPT_FACT))
+    }
+
+    @Test
+    fun reparsesLegacyAndFullUnparsedSignals() {
+        val postedAt = "2026-10-30T05:00:00.000Z"
+
+        // 1. Legacy notification row without packageName/bigText
+        val legacyNotif = HandlerSignalLog(
+            id = "u1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Nominal ditemukan, namun nama merchant tidak dapat diekstrak",
+            rawSummary = "Jago — You've made a transaction of Rp33.300 via GoPay.",
+            rawPayload = """{"title":"Jago","text":"You've made a transaction of Rp33.300 via GoPay. Need help? Contact Tanya Jago at 1500 746."}""",
+            linkedEntryId = null,
+            occurredAt = postedAt,
+            createdAt = postedAt
+        )
+        val legacyRes = SignalReparser.reparse(legacyNotif)
+        assertTrue(legacyRes is SignalReparseOutcome.Parsed)
+        val legacySig = (legacyRes as SignalReparseOutcome.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, legacySig.kind)
+        assertEquals(33_300L, legacySig.amount)
+        assertEquals("GoPay", legacySig.merchant)
+        assertEquals("bank_jago.notif.via_partner_en", legacySig.archetypeId)
+
+        // 2. Full encoded notification with bigText, quotes, and newlines
+        val fullInput = RawNotificationInput(
+            id = "n-full",
+            packageName = "com.jago.digitalBanking",
+            title = "Jago",
+            text = "truncated...",
+            bigText = "You've made a transaction of Rp85.490 via GoPay.\nNeed help? Contact Tanya Jago at 1500 746.",
+            postedAt = postedAt
+        )
+        val fullLog = legacyNotif.copy(
+            id = "u2",
+            rawPayload = SignalReparser.encodeNotificationPayload(fullInput)
+        )
+        val fullRes = SignalReparser.reparse(fullLog)
+        assertTrue(fullRes is SignalReparseOutcome.Parsed)
+        assertEquals(85_490L, (fullRes as SignalReparseOutcome.Parsed).signal.amount)
+
+        // 3. Malformed legacy JSON falls back to rawSummary
+        val malformedLog = legacyNotif.copy(
+            id = "u3",
+            rawSummary = "Jago — You've made a transaction of Rp85.490 via GoPay. Need help? Contact Tanya Jago at 1500 746.",
+            rawPayload = "{broken json"
+        )
+        val malformedRes = SignalReparser.reparse(malformedLog)
+        assertTrue(malformedRes is SignalReparseOutcome.Parsed)
+        assertEquals(85_490L, (malformedRes as SignalReparseOutcome.Parsed).signal.amount)
+
+        // 4. Full encoded email round-trip vs legacy body-less email
+        val fullEmail = loadEmailFixture("jago_qris-payment.eml")
+        val fullEmailLog = HandlerSignalLog(
+            id = "u4",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "old error",
+            rawSummary = fullEmail.subject.orEmpty(),
+            rawPayload = SignalReparser.encodeEmailPayload(fullEmail),
+            linkedEntryId = null,
+            occurredAt = postedAt,
+            createdAt = postedAt
+        )
+        val emailRes = SignalReparser.reparse(fullEmailLog)
+        assertTrue(emailRes is SignalReparseOutcome.Parsed)
+        assertEquals(3_000L, (emailRes as SignalReparseOutcome.Parsed).signal.amount)
+
+        val bodylessEmailLog = fullEmailLog.copy(
+            id = "u5",
+            rawPayload = """{"from":"noreply@jago.com","subject":"You have made a payment"}"""
+        )
+        assertTrue(SignalReparser.reparse(bodylessEmailLog) is SignalReparseOutcome.StillUnparsed)
+
+        // 5. Truly unrecognized notification remains StillUnparsed
+        val unknownNotif = legacyNotif.copy(
+            id = "u6",
+            rawSummary = "Jago — Promo cashback Rp 50.000 to claim now.",
+            rawPayload = """{"title":"Jago","text":"Promo cashback Rp 50.000 to claim now."}"""
+        )
+        assertTrue(SignalReparser.reparse(unknownNotif) is SignalReparseOutcome.StillUnparsed)
     }
 }
