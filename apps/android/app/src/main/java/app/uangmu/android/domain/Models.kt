@@ -188,6 +188,16 @@ sealed interface HandlerParseResult {
     data class Unparsed(val reason: String) : HandlerParseResult
 }
 
+data class HandlerArchetypeSpec(
+    val id: String,
+    val channel: InputChannel,
+    val outcome: String,
+    val title: String,
+    val description: String,
+    val templateExample: String,
+    val fieldPriorities: List<Pair<String, Int>> = emptyList()
+)
+
 interface SpendHandler {
     val id: String
     val name: String
@@ -197,6 +207,7 @@ interface SpendHandler {
     val partnerRailAliases: Set<String> get() = emptySet()
     val emailSenderAddresses: List<String> get() = emptyList()
     val androidPackageNames: List<String> get() = emptyList()
+    val archetypes: List<HandlerArchetypeSpec> get() = emptyList()
     fun matchesEmail(email: RawEmailInput): Boolean = false
     fun parseEmail(email: RawEmailInput): HandlerParseResult =
         HandlerParseResult.Ignored("Handler tidak mendukung email")

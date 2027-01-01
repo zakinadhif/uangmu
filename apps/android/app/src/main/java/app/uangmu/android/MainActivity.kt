@@ -37,6 +37,7 @@ import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualSpendSheet
 import app.uangmu.android.ui.components.ReceivablesSheet
+import app.uangmu.android.ui.screens.HandlerDetailScreen
 import app.uangmu.android.ui.screens.HomeScreen
 import app.uangmu.android.ui.screens.OnboardingScreen
 import app.uangmu.android.ui.screens.SettingsScreen
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class AppScreen { HOME, SETTINGS, LOGS }
+private enum class AppScreen { HOME, SETTINGS, HANDLER_DETAIL, LOGS }
 
 @Composable
 private fun UangmuApp() {
@@ -72,6 +73,7 @@ private fun UangmuApp() {
     val dbVersion by repo.db.changeVersion.collectAsState()
 
     var screen by remember { mutableStateOf(AppScreen.HOME) }
+    var selectedHandlerId by remember { mutableStateOf<String?>(null) }
     var selectedEntryId by remember { mutableStateOf<String?>(null) }
     var selectedSummaryDateKey by remember { mutableStateOf<String?>(null) }
     var summaryIsAutoPopup by remember { mutableStateOf(false) }
@@ -353,6 +355,10 @@ private fun UangmuApp() {
                 syncing = syncing,
                 onBack = { screen = AppScreen.HOME },
                 onOpenSignalLogs = { screen = AppScreen.LOGS },
+                onOpenHandlerDetail = { id ->
+                    selectedHandlerId = id
+                    screen = AppScreen.HANDLER_DETAIL
+                },
                 onSaveCycle = { total, daily, target, targetDate ->
                     repo.db.updateCycle(cycle.id, targetDate, total, daily, target)
                     UangmuRunwayWidget.refreshAll(context)
@@ -385,6 +391,24 @@ private fun UangmuApp() {
                 onPairWorker = { url -> pairInbox(url) },
                 onSyncEmails = { syncEmails(showToast = true) }
             )
+            AppScreen.HANDLER_DETAIL -> {
+                val handler = selectedHandlerId?.let { HandlerRegistry.findById(it) }
+                if (handler == null) {
+                    screen = AppScreen.SETTINGS
+                } else {
+                    HandlerDetailScreen(
+                        handler = handler,
+                        isEnabled = enabledHandlers[handler.id] ?: true,
+                        notificationAccessEnabled = notifAccessEnabled,
+                        listenerConnected = listenerConnected,
+                        pairedInbox = pairedInbox,
+                        onBack = { screen = AppScreen.SETTINGS },
+                        onToggleEnabled = { enabled ->
+                            repo.db.setHandlerEnabled(handler.id, enabled)
+                        }
+                    )
+                }
+            }
             AppScreen.LOGS -> SignalLogsScreen(
                 logs = logs,
                 diagnosticLogs = diagnosticLogs,

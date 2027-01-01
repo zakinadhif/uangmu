@@ -1253,4 +1253,21 @@ class DomainTests {
         assertNull(InlineMathEvaluator.evaluatePositiveIdr("5000 - 10000"))
         assertNull(InlineMathEvaluator.evaluatePositiveIdr("0"))
     }
+
+    @Test
+    fun exposesBankJagoHandlerArchetypeSpecs() {
+        val specs = BankJagoHandler.archetypes
+        assertTrue(specs.isNotEmpty())
+        assertEquals(specs.size, specs.map { it.id }.toSet().size)
+        assertTrue(specs.any { it.channel == InputChannel.ANDROID_NOTIFICATION })
+        assertTrue(specs.any { it.channel == InputChannel.EMAIL })
+
+        val viaPartner = specs.first { it.id == "bank_jago.notif.via_partner_en" }
+        assertTrue(viaPartner.fieldPriorities.contains("what" to FieldPriority.RAIL_FALLBACK))
+        assertTrue(viaPartner.fieldPriorities.contains("paymentRail" to FieldPriority.NOTIF_FACT))
+
+        val txSummary = specs.first { it.id == "bank_jago.email.tx_summary" }
+        assertTrue(txSummary.fieldPriorities.contains("amount" to FieldPriority.BANK_RECEIPT_FACT))
+        assertTrue(txSummary.fieldPriorities.contains("merchantPan" to FieldPriority.BANK_RECEIPT_FACT))
+    }
 }

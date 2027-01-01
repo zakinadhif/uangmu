@@ -18,6 +18,206 @@ object BankJagoHandler : SpendHandler {
         "com.jago.digitalBanking",
         "com.jago.digitalBanking.syariah"
     )
+    override val archetypes: List<HandlerArchetypeSpec> = listOf(
+        // Android Notifications
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.paid_to_en",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Pembayaran ke merchant (EN)",
+            description = "Notifikasi pembayaran atau transfer keluar langsung ke merchant/penerima dalam bahasa Inggris. Top-up e-wallet/kantong diklasifikasikan sebagai TRANSFER.",
+            templateExample = "You have paid Rp 25.000 to Warung Sembako.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.paid_to_id",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Pembayaran ke merchant (ID)",
+            description = "Notifikasi pembayaran atau transfer keluar langsung ke merchant/penerima dalam bahasa Indonesia.",
+            templateExample = "Pembayaran Rp 18.500 ke Warteg Bahari.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.via_partner_en",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Transaksi via partner terhubung (EN)",
+            description = "Transaksi menggunakan kantong Bank Jago lewat kanal partner seperti GoPay. Nama partner disimpan sebagai paymentRail dan label awal berprioritas rendah agar bisa diperkaya oleh struk atau catatan manual.",
+            templateExample = "You've made a transaction of Rp33.300 via GoPay.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "paymentRail" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP,
+                "what" to FieldPriority.RAIL_FALLBACK
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.via_partner_id",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Transaksi via partner terhubung (ID)",
+            description = "Versi bahasa Indonesia untuk transaksi lewat kanal partner terhubung (mis. GoPay). Menandai entri agar dapat ditambah keterangan.",
+            templateExample = "Kamu telah melakukan transaksi sebesar Rp33.300 via GoPay.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "paymentRail" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP,
+                "what" to FieldPriority.RAIL_FALLBACK
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.at_merchant_en",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Transaksi di merchant (EN)",
+            description = "Pembayaran kartu atau QRIS dengan pola \"at <Merchant>\" (menolak stempel waktu seperti \"at 14:30\").",
+            templateExample = "You've made a transaction of Rp 50.000 at INDOMARET.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.at_merchant_id",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "expense",
+            title = "Transaksi di merchant (ID)",
+            description = "Pembayaran kartu atau QRIS dengan pola \"di <Merchant>\" dalam bahasa Indonesia.",
+            templateExample = "Transaksi sebesar Rp 50.000 di INDOMARET berhasil.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT,
+                "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.pocket_move_en",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "transfer",
+            title = "Pindah antar kantong (EN)",
+            description = "Perpindahan saldo internal antar Kantong Jago. Dicatat sebagai TRANSFER dan tidak dihitung sebagai pengeluaran.",
+            templateExample = "Rp 100.000 has been moved from Main Pocket to Spending Pocket.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "sourcePocket" to FieldPriority.NOTIF_FACT,
+                "destinationPocket" to FieldPriority.NOTIF_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.pocket_move_id",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "transfer",
+            title = "Pindah antar kantong (ID)",
+            description = "Perpindahan saldo internal antar Kantong Jago dalam bahasa Indonesia.",
+            templateExample = "Rp 100.000 dipindahkan dari Kantong Utama ke Kantong Harian.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "sourcePocket" to FieldPriority.NOTIF_FACT,
+                "destinationPocket" to FieldPriority.NOTIF_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.incoming_en",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "income",
+            title = "Uang masuk (EN)",
+            description = "Transfer masuk ke Kantong Jago. Dicatat di log dan bisa ditautkan untuk melunasi piutang/talangan.",
+            templateExample = "Your Main Pocket has received Rp 250.000 from GoPay.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.notif.incoming_id",
+            channel = InputChannel.ANDROID_NOTIFICATION,
+            outcome = "income",
+            title = "Uang masuk (ID)",
+            description = "Transfer masuk ke Kantong Jago dalam bahasa Indonesia.",
+            templateExample = "Kamu menerima Rp 250.000 dari GoPay.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
+                "what" to FieldPriority.NOTIF_FACT
+            )
+        ),
+        // Emails
+        HandlerArchetypeSpec(
+            id = "bank_jago.email.tx_summary",
+            channel = InputChannel.EMAIL,
+            outcome = "expense",
+            title = "Email ringkasan transaksi (HTML)",
+            description = "Struk tabel HTML terstruktur dari noreply@jago.com. Mengekstrak nominal, tanggal, kantong asal, ID transaksi, QRIS MPAN, terminal ID, acquirer, lokasi, dan tip.",
+            templateExample = "From · To · Amount · Transaction Status · MPAN · Terminal ID · Acquirer · Location · Tip",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_RECEIPT_FACT,
+                "occurredAt" to FieldPriority.BANK_RECEIPT_FACT,
+                "what" to FieldPriority.BANK_RECEIPT_FACT,
+                "sourcePocket" to FieldPriority.BANK_RECEIPT_FACT,
+                "externalTxId" to FieldPriority.BANK_RECEIPT_FACT,
+                "merchantPan" to FieldPriority.BANK_RECEIPT_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.email.pocket_move_en",
+            channel = InputChannel.EMAIL,
+            outcome = "transfer",
+            title = "Email pindah kantong (EN)",
+            description = "Konfirmasi perpindahan saldo antar Kantong Jago dalam bahasa Inggris.",
+            templateExample = "Hello JOHN DOE, Rp100.000 has been moved from your Main Pocket Pocket to your Savings Pocket.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_RECEIPT_FACT,
+                "sourcePocket" to FieldPriority.BANK_RECEIPT_FACT,
+                "destinationPocket" to FieldPriority.BANK_RECEIPT_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.email.pocket_move_id",
+            channel = InputChannel.EMAIL,
+            outcome = "transfer",
+            title = "Email pindah kantong (ID)",
+            description = "Konfirmasi perpindahan saldo antar Kantong Jago dalam bahasa Indonesia.",
+            templateExample = "Halo JOHN DOE, Rp 75.000 berhasil dipindahkan dari Kantong Utama ke Kantong Jajan.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_RECEIPT_FACT,
+                "sourcePocket" to FieldPriority.BANK_RECEIPT_FACT,
+                "destinationPocket" to FieldPriority.BANK_RECEIPT_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.email.incoming_en",
+            channel = InputChannel.EMAIL,
+            outcome = "income",
+            title = "Email uang masuk (EN)",
+            description = "Konfirmasi penerimaan dana ke Kantong Jago dalam bahasa Inggris.",
+            templateExample = "Your Jago Pocket has received Rp250.000 from a GoPay account.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_RECEIPT_FACT,
+                "what" to FieldPriority.BANK_RECEIPT_FACT
+            )
+        ),
+        HandlerArchetypeSpec(
+            id = "bank_jago.email.incoming_id",
+            channel = InputChannel.EMAIL,
+            outcome = "income",
+            title = "Email uang masuk (ID)",
+            description = "Konfirmasi penerimaan dana ke Kantong Jago dalam bahasa Indonesia.",
+            templateExample = "Halo JOHN DOE, kamu berhasil menerima Rp 120.000 dari akun Alice.",
+            fieldPriorities = listOf(
+                "amount" to FieldPriority.BANK_RECEIPT_FACT,
+                "what" to FieldPriority.BANK_RECEIPT_FACT
+            )
+        )
+    )
 
     private val EWALLET_OR_POCKET_PATTERN = Regex(
         """\b(?:gopay|go-pay|ovo|dana|shopeepay|shopee\s*pay|linkaja|isaku|top\s*up|top-up|isi\s+saldo|pocket|kantong|tabungan)\b""",

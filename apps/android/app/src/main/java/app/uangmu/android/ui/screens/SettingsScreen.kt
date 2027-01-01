@@ -84,6 +84,7 @@ fun SettingsScreen(
     syncing: Boolean,
     onBack: () -> Unit,
     onOpenSignalLogs: () -> Unit,
+    onOpenHandlerDetail: (handlerId: String) -> Unit = {},
     onSaveCycle: (totalFunds: Long, dailyTarget: Long, savingsTarget: Long, targetDateKey: String) -> Unit,
     onStartFreshCycle: () -> Unit,
     onToggleHandler: (handlerId: String, enabled: Boolean) -> Unit,
@@ -272,59 +273,73 @@ fun SettingsScreen(
                         val isEnabled = enabledHandlers[handler.id] ?: true
                         val isOperational = HandlerRegistry.isOperational(handler, activeChannels)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenHandlerDetail(handler.id) }
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = handler.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = handler.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = UangmuColors.InkMuted
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = handler.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = handler.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = UangmuColors.InkMuted
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(
+                                    checked = isEnabled,
+                                    onCheckedChange = { onToggleHandler(handler.id, it) }
                                 )
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Switch(
-                                checked = isEnabled,
-                                onCheckedChange = { onToggleHandler(handler.id, it) }
-                            )
-                        }
 
-                        Spacer(Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            handler.supportedChannels.forEach { channel ->
-                                when (channel) {
-                                    InputChannel.ANDROID_NOTIFICATION -> {
-                                        when {
-                                            notificationAccessEnabled && listenerConnected ->
-                                                StatusChip("Notifikasi · Terhubung", UangmuColors.Healthy, CHIP_BG_HEALTHY)
-                                            notificationAccessEnabled ->
-                                                StatusChip("Notifikasi · Terputus", UangmuColors.Smoothing, CHIP_BG_WARNING)
-                                            else ->
-                                                StatusChip("Notifikasi · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                handler.supportedChannels.forEach { channel ->
+                                    when (channel) {
+                                        InputChannel.ANDROID_NOTIFICATION -> {
+                                            when {
+                                                notificationAccessEnabled && listenerConnected ->
+                                                    StatusChip("Notifikasi · Terhubung", UangmuColors.Healthy, CHIP_BG_HEALTHY)
+                                                notificationAccessEnabled ->
+                                                    StatusChip("Notifikasi · Terputus", UangmuColors.Smoothing, CHIP_BG_WARNING)
+                                                else ->
+                                                    StatusChip("Notifikasi · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
+                                            }
                                         }
-                                    }
-                                    InputChannel.EMAIL -> {
-                                        when {
-                                            pairedInbox.isRelayActive ->
-                                                StatusChip("Email · Aktif", UangmuColors.Healthy, CHIP_BG_HEALTHY)
-                                            pairedInbox.relayEnabled && !pairedInbox.hasToken ->
-                                                StatusChip("Email · Perlu dipasangkan", UangmuColors.Smoothing, CHIP_BG_WARNING)
-                                            else ->
-                                                StatusChip("Email · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
+                                        InputChannel.EMAIL -> {
+                                            when {
+                                                pairedInbox.isRelayActive ->
+                                                    StatusChip("Email · Aktif", UangmuColors.Healthy, CHIP_BG_HEALTHY)
+                                                pairedInbox.relayEnabled && !pairedInbox.hasToken ->
+                                                    StatusChip("Email · Perlu dipasangkan", UangmuColors.Smoothing, CHIP_BG_WARNING)
+                                                else ->
+                                                    StatusChip("Email · Nonaktif", UangmuColors.InkSubtle, UangmuColors.Surface)
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Lihat ${handler.archetypes.size} arketipe & detail →",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = UangmuColors.InkMuted
+                            )
                         }
 
                         if (isEnabled && !isOperational) {
