@@ -17,6 +17,9 @@ import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
+import app.uangmu.android.domain.PayableOrigin
+import app.uangmu.android.domain.PayableRecord
+import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.SignalReparser
@@ -205,6 +208,66 @@ class UangmuDatabase private constructor(context: Context) :
             """.trimIndent()
         )
         createReceivablesTables(db)
+        createPayablesTables(db)
+    }
+
+    private fun createPayablesTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "payables" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "cycle_id" TEXT NOT NULL,
+                "entry_id" TEXT,
+                "counterparty" TEXT NOT NULL,
+                "origin" TEXT NOT NULL DEFAULT 'ditalangin',
+                "amount_total" INTEGER NOT NULL,
+                "amount_settled" INTEGER NOT NULL DEFAULT 0,
+                "status" TEXT NOT NULL DEFAULT 'active',
+                "note" TEXT,
+                "occurred_date_key" TEXT NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                FOREIGN KEY ("entry_id") REFERENCES "spending_entries"("id") ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_payables_cycle_status"
+            ON "payables" ("cycle_id", "status", "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_payables_entry"
+            ON "payables" ("entry_id")
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "payable_settlements" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "payable_id" TEXT NOT NULL,
+                "amount" INTEGER NOT NULL,
+                "expense_entry_id" TEXT,
+                "note" TEXT,
+                "created_at" TEXT NOT NULL,
+                FOREIGN KEY ("payable_id") REFERENCES "payables"("id") ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_payable_settlements_payable"
+            ON "payable_settlements" ("payable_id", "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_payable_settlements_expense_entry"
+            ON "payable_settlements" ("expense_entry_id")
+            """.trimIndent()
+        )
     }
 
     private fun createReceivablesTables(db: SQLiteDatabase) {
@@ -305,6 +368,9 @@ class UangmuDatabase private constructor(context: Context) :
                 ON "receivable_settlements" ("income_entry_id")
                 """.trimIndent()
             )
+        }
+        if (oldVersion < 8) {
+            createPayablesTables(db)
         }
     }
 
@@ -578,6 +644,24 @@ class UangmuDatabase private constructor(context: Context) :
             }
         }
 
+        val debtRepaidByExpenseEntry = mutableMapOf<String, Long>()
+        db.rawQuery(
+            """
+            SELECT "expense_entry_id", SUM("amount")
+            FROM "payable_settlements"
+            WHERE "expense_entry_id" IS NOT NULL
+            GROUP BY "expense_entry_id"
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val expId = c.getString(0)
+                if (!expId.isNullOrBlank()) {
+                    debtRepaidByExpenseEntry[expId] = c.getLong(1)
+                }
+            }
+        }
+
         val entries = mutableListOf<UangmuEntry>()
         db.rawQuery(
             """SELECT * FROM "spending_entries" WHERE "cycle_id" = ? ORDER BY "occurred_at" DESC""",
@@ -591,7 +675,8 @@ class UangmuDatabase private constructor(context: Context) :
                         lentTotal = lent.first,
                         lentSettled = lent.second,
                         lentActive = lent.third,
-                        settledOutTotal = settledOutByIncomeEntry[id] ?: 0L
+                        settledOutTotal = settledOutByIncomeEntry[id] ?: 0L,
+                        debtRepaidTotal = debtRepaidByExpenseEntry[id] ?: 0L
                     )
                 )
             }
@@ -726,6 +811,53 @@ class UangmuDatabase private constructor(context: Context) :
         db.delete("receivable_settlements", "income_entry_id = ?", arrayOf(incomeEntryId))
     }
 
+    private fun rollbackPayableSettlementsForExpenseEntryInTx(db: SQLiteDatabase, expenseEntryId: String) {
+        val settlements = mutableListOf<Pair<String, Long>>()
+        db.rawQuery(
+            """SELECT "payable_id", "amount" FROM "payable_settlements" WHERE "expense_entry_id" = ?""",
+            arrayOf(expenseEntryId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                settlements.add(c.getString(0) to c.getLong(1))
+            }
+        }
+        if (settlements.isEmpty()) return
+        val now = IdrAndWib.nowIsoUtc()
+        for ((payableId, amount) in settlements) {
+            var total = 0L
+            var settled = 0L
+            var status = PayableStatus.ACTIVE.value
+            var found = false
+            db.rawQuery(
+                """SELECT "amount_total", "amount_settled", "status" FROM "payables" WHERE "id" = ? LIMIT 1""",
+                arrayOf(payableId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    total = c.getLong(0)
+                    settled = c.getLong(1)
+                    status = c.getString(2)
+                    found = true
+                }
+            }
+            if (!found) continue
+            val newSettled = max(0L, settled - amount)
+            val newStatus = if (status == PayableStatus.SETTLED.value && newSettled < total) {
+                PayableStatus.ACTIVE.value
+            } else status
+            val pCv = ContentValues().apply {
+                put("amount_settled", newSettled)
+                put("status", newStatus)
+                put("updated_at", now)
+            }
+            db.update("payables", pCv, "id = ?", arrayOf(payableId))
+        }
+        db.delete("payable_settlements", "expense_entry_id = ?", arrayOf(expenseEntryId))
+    }
+
+    private fun deleteLinkedPayablesForIncomeEntryInTx(db: SQLiteDatabase, incomeEntryId: String) {
+        db.delete("payables", "entry_id = ?", arrayOf(incomeEntryId))
+    }
+
     fun attachEvidenceAndReproject(entryId: String, ev: EntryEvidence) {
         val db = writableDatabase
         db.beginTransaction()
@@ -843,6 +975,8 @@ class UangmuDatabase private constructor(context: Context) :
         try {
             if (status == EntryStatus.DISPUTED) {
                 rollbackSettlementsForIncomeEntryInTx(db, entryId)
+                rollbackPayableSettlementsForExpenseEntryInTx(db, entryId)
+                deleteLinkedPayablesForIncomeEntryInTx(db, entryId)
             }
             val cv = ContentValues().apply {
                 put("status", status.value)
@@ -862,6 +996,9 @@ class UangmuDatabase private constructor(context: Context) :
         try {
             if (disposition != IncomeDisposition.RECEIVABLE_REPAYMENT) {
                 rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            }
+            if (disposition != IncomeDisposition.LOAN_BORROWED) {
+                deleteLinkedPayablesForIncomeEntryInTx(db, entryId)
             }
             val cv = ContentValues().apply {
                 put("income_disposition", disposition.value)
@@ -890,6 +1027,10 @@ class UangmuDatabase private constructor(context: Context) :
             val entry = current ?: return
             if (newKind != TransactionKind.INCOME) {
                 rollbackSettlementsForIncomeEntryInTx(db, entryId)
+                deleteLinkedPayablesForIncomeEntryInTx(db, entryId)
+            }
+            if (newKind != TransactionKind.EXPENSE) {
+                rollbackPayableSettlementsForExpenseEntryInTx(db, entryId)
             }
             val nextDirection = when (newKind) {
                 TransactionKind.INCOME -> TransactionDirection.IN
@@ -941,6 +1082,7 @@ class UangmuDatabase private constructor(context: Context) :
         db.beginTransaction()
         try {
             rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            rollbackPayableSettlementsForExpenseEntryInTx(db, entryId)
             val clearRef = ContentValues().apply { putNull("linked_entry_id") }
             db.update("handler_signal_logs", clearRef, "linked_entry_id = ?", arrayOf(entryId))
             db.delete("spending_entries", "id = ?", arrayOf(entryId))
@@ -1438,9 +1580,216 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    fun listCyclePayables(cycleId: String): List<PayableRecord> {
+        val out = mutableListOf<PayableRecord>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "payables" WHERE "cycle_id" = ? ORDER BY "status" ASC, "created_at" DESC""",
+            arrayOf(cycleId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val entryIdx = c.getColumnIndexOrThrow("entry_id")
+                val noteIdx = c.getColumnIndexOrThrow("note")
+                out.add(
+                    PayableRecord(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
+                        entryId = if (c.isNull(entryIdx)) null else c.getString(entryIdx),
+                        counterparty = c.getString(c.getColumnIndexOrThrow("counterparty")),
+                        origin = PayableOrigin.fromValue(c.getString(c.getColumnIndexOrThrow("origin"))),
+                        amountTotal = c.getLong(c.getColumnIndexOrThrow("amount_total")),
+                        amountSettled = c.getLong(c.getColumnIndexOrThrow("amount_settled")),
+                        status = PayableStatus.fromValue(c.getString(c.getColumnIndexOrThrow("status"))),
+                        note = if (c.isNull(noteIdx)) null else c.getString(noteIdx),
+                        occurredDateKey = c.getString(c.getColumnIndexOrThrow("occurred_date_key")),
+                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
+                        updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun createPayable(
+        cycleId: String,
+        counterparty: String,
+        amountTotal: Long,
+        origin: PayableOrigin,
+        note: String? = null,
+        entryId: String? = null,
+        occurredDateKey: String = IdrAndWib.getWibDateKey()
+    ): PayableRecord {
+        val now = IdrAndWib.nowIsoUtc()
+        val id = UUID.randomUUID().toString()
+        val cleanName = counterparty.trim().ifBlank {
+            if (origin == PayableOrigin.DITALANGIN) "Talangan / PayLater" else "Pinjaman"
+        }
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("cycle_id", cycleId)
+            put("entry_id", entryId)
+            put("counterparty", cleanName)
+            put("origin", origin.value)
+            put("amount_total", amountTotal)
+            put("amount_settled", 0L)
+            put("status", PayableStatus.ACTIVE.value)
+            put("note", cleanNote)
+            put("occurred_date_key", occurredDateKey)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        writableDatabase.insertOrThrow("payables", null, cv)
+        bumpVersion()
+        return PayableRecord(
+            id = id,
+            cycleId = cycleId,
+            entryId = entryId,
+            counterparty = cleanName,
+            origin = origin,
+            amountTotal = amountTotal,
+            amountSettled = 0L,
+            status = PayableStatus.ACTIVE,
+            note = cleanNote,
+            occurredDateKey = occurredDateKey,
+            createdAt = now,
+            updatedAt = now
+        )
+    }
+
+    fun markIncomeEntryAsLoan(entryId: String) {
+        val db = writableDatabase
+        val now = IdrAndWib.nowIsoUtc()
+        db.beginTransaction()
+        try {
+            var current: UangmuEntry? = null
+            db.rawQuery(
+                """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
+                arrayOf(entryId)
+            ).use { c ->
+                if (c.moveToFirst()) current = readEntryFromCursor(c, emptyList())
+            }
+            val entry = current ?: return
+            rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            deleteLinkedPayablesForIncomeEntryInTx(db, entryId)
+
+            val incCv = ContentValues().apply {
+                put("income_disposition", IncomeDisposition.LOAN_BORROWED.value)
+                put("updated_at", now)
+            }
+            db.update("spending_entries", incCv, "id = ?", arrayOf(entryId))
+
+            val pCv = ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("cycle_id", entry.cycleId)
+                put("entry_id", entry.id)
+                put("counterparty", entry.merchant.trim().ifBlank { "Pinjaman" })
+                put("origin", PayableOrigin.CASH_LOAN.value)
+                put("amount_total", entry.amount)
+                put("amount_settled", 0L)
+                put("status", PayableStatus.ACTIVE.value)
+                put("note", entry.note)
+                put("occurred_date_key", entry.occurredDateKey)
+                put("created_at", now)
+                put("updated_at", now)
+            }
+            db.insertOrThrow("payables", null, pCv)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun recordPayableRepayment(
+        payableId: String,
+        amount: Long,
+        expenseEntryId: String? = null,
+        note: String? = null
+    ) {
+        if (amount <= 0L) return
+        val now = IdrAndWib.nowIsoUtc()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var total = 0L
+            var settled = 0L
+            var found = false
+            db.rawQuery(
+                """SELECT "amount_total", "amount_settled" FROM "payables" WHERE "id" = ? LIMIT 1""",
+                arrayOf(payableId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    total = c.getLong(0)
+                    settled = c.getLong(1)
+                    found = true
+                }
+            }
+            if (!found) return
+            val applied = minOf(amount, max(0L, total - settled))
+            if (applied <= 0L) return
+            val newSettled = settled + applied
+            val newStatus = if (newSettled >= total) PayableStatus.SETTLED.value else PayableStatus.ACTIVE.value
+
+            val sCv = ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("payable_id", payableId)
+                put("amount", applied)
+                put("expense_entry_id", expenseEntryId)
+                put("note", note?.trim()?.takeIf { it.isNotEmpty() })
+                put("created_at", now)
+            }
+            db.insertOrThrow("payable_settlements", null, sCv)
+
+            val pCv = ContentValues().apply {
+                put("amount_settled", newSettled)
+                put("status", newStatus)
+                put("updated_at", now)
+            }
+            db.update("payables", pCv, "id = ?", arrayOf(payableId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun deletePayable(payableId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var linkedEntryId: String? = null
+            db.rawQuery(
+                """SELECT "entry_id" FROM "payables" WHERE "id" = ? LIMIT 1""",
+                arrayOf(payableId)
+            ).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    linkedEntryId = c.getString(0)
+                }
+            }
+            if (linkedEntryId != null) {
+                val resetCv = ContentValues().apply {
+                    put("income_disposition", IncomeDisposition.UNASSIGNED.value)
+                    put("updated_at", IdrAndWib.nowIsoUtc())
+                }
+                db.update(
+                    "spending_entries",
+                    resetCv,
+                    """"id" = ? AND "income_disposition" = ?""",
+                    arrayOf(linkedEntryId, IncomeDisposition.LOAN_BORROWED.value)
+                )
+            }
+            db.delete("payables", "id = ?", arrayOf(payableId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
 
         @Volatile
         private var instance: UangmuDatabase? = null

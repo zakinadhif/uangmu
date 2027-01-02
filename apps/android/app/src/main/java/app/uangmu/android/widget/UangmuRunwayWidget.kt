@@ -61,7 +61,8 @@ class UangmuRunwayWidget : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_pace, "Pantau belanja harianmu")
             } else {
                 val entries = db.listCycleEntriesWithEvidences(cycle.id)
-                val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries)
+                val payables = db.listCyclePayables(cycle.id)
+                val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries, payables = payables)
                 val (label, colorHex) = when (snap.health) {
                     RunwayHealthState.HEALTHY -> "Sesuai target" to "#00B86B"
                     RunwayHealthState.SMOOTHING ->

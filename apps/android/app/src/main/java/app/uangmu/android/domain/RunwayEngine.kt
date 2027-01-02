@@ -15,7 +15,8 @@ object RunwayEngine {
     fun computeRunwaySnapshot(
         cycle: CycleConfig,
         entries: List<UangmuEntry>,
-        todayDateKey: String = IdrAndWib.getWibDateKey()
+        todayDateKey: String = IdrAndWib.getWibDateKey(),
+        payables: List<PayableRecord> = emptyList()
     ): RunwaySnapshot {
         val totalDays = max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
         val effectiveDailyTarget = if (cycle.dailyTarget > 0L) {
@@ -37,6 +38,12 @@ object RunwayEngine {
                 it.status == EntryStatus.ACTIVE &&
                 it.incomeDisposition == IncomeDisposition.CYCLE_TOPUP
         }
+        val ditalanginPayables = payables.filter {
+            it.cycleId == cycle.id && it.origin == PayableOrigin.DITALANGIN
+        }
+        val activeDebtTotal = payables
+            .filter { it.cycleId == cycle.id && it.status == PayableStatus.ACTIVE }
+            .sumOf { it.remainingAmount }
 
         val addedIncomeFunds = activeTopUps.sumOf { it.amount }
         val effectiveTotalFunds = cycle.totalFunds + addedIncomeFunds
@@ -50,7 +57,7 @@ object RunwayEngine {
         var totalSpent = 0L
 
         for (entry in activeExpenses) {
-            val effectiveAmount = max(0L, entry.amount - entry.lentSettled)
+            val effectiveAmount = max(0L, entry.amount - entry.lentSettled - entry.debtRepaidTotal)
             totalSpent += effectiveAmount
             if (entry.occurredDateKey < cycle.startDateKey) {
                 preStartSpent += effectiveAmount
@@ -58,6 +65,18 @@ object RunwayEngine {
             when {
                 entry.occurredDateKey < todayDateKey -> spentBeforeToday += effectiveAmount
                 entry.occurredDateKey == todayDateKey -> spentToday += effectiveAmount
+            }
+        }
+
+        for (p in ditalanginPayables) {
+            val amt = max(0L, p.amountTotal)
+            totalSpent += amt
+            if (p.occurredDateKey < cycle.startDateKey) {
+                preStartSpent += amt
+            }
+            when {
+                p.occurredDateKey < todayDateKey -> spentBeforeToday += amt
+                p.occurredDateKey == todayDateKey -> spentToday += amt
             }
         }
 
@@ -82,6 +101,9 @@ object RunwayEngine {
             .mapValues { (_, list) ->
                 list.sortedWith(compareBy<UangmuEntry>({ it.occurredAt }, { it.createdAt }, { it.id }))
             }
+        val ditalanginByDate = ditalanginPayables
+            .filter { it.occurredDateKey >= cycle.startDateKey && it.occurredDateKey <= lastSimDate }
+            .groupBy { it.occurredDateKey }
         val topUpsByDate = activeTopUps
             .filter { it.occurredDateKey >= cycle.startDateKey && it.occurredDateKey <= lastSimDate }
             .groupBy { it.occurredDateKey }
@@ -111,7 +133,7 @@ object RunwayEngine {
             var runningSavings = savingsBuffer
 
             for (entry in dayEntries) {
-                val effectiveAmount = max(0L, entry.amount - entry.lentSettled)
+                val effectiveAmount = max(0L, entry.amount - entry.lentSettled - entry.debtRepaidTotal)
                 val prev = cumulativeSpent
                 cumulativeSpent += effectiveAmount
                 val overspendPortion = max(0L, cumulativeSpent - max(startingAllowance, prev))
@@ -137,6 +159,16 @@ object RunwayEngine {
                         futureAllowanceHit = 0L,
                         dailyAllowanceHit = 0L
                     )
+                }
+            }
+
+            val dayDitalangin = ditalanginByDate[dayKey]?.sumOf { max(0L, it.amountTotal) } ?: 0L
+            if (dayDitalangin > 0L) {
+                val prev = cumulativeSpent
+                cumulativeSpent += dayDitalangin
+                val overspendPortion = max(0L, cumulativeSpent - max(startingAllowance, prev))
+                if (overspendPortion > 0L) {
+                    runningSavings -= min(runningSavings, overspendPortion)
                 }
             }
 
@@ -218,7 +250,8 @@ object RunwayEngine {
                 health = RunwayHealthState.TARGET_REACHED,
                 dailySummaries = daySummaries,
                 entryImpacts = entryImpacts,
-                addedIncomeFunds = addedIncomeFunds
+                addedIncomeFunds = addedIncomeFunds,
+                activeDebtTotal = activeDebtTotal
             )
         }
 
@@ -276,7 +309,8 @@ object RunwayEngine {
             health = health,
             dailySummaries = daySummaries,
             entryImpacts = entryImpacts,
-            addedIncomeFunds = addedIncomeFunds
+            addedIncomeFunds = addedIncomeFunds,
+            activeDebtTotal = activeDebtTotal
         )
     }
 }

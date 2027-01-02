@@ -91,8 +91,11 @@ fun HomeScreen(
     activeReceivables: List<ReceivableRecord> = emptyList(),
     activeReceivablesTotal: Long = 0L,
     activeReceivablesCount: Int = 0,
+    activePayablesTotal: Long = 0L,
+    activePayablesCount: Int = 0,
     onOpenReceivables: () -> Unit = {},
     onMarkIncomeTopUp: (entryId: String) -> Unit = {},
+    onMarkIncomeLoan: (entryId: String) -> Unit = {},
     onReclassifyEntryKind: (entryId: String, kind: TransactionKind) -> Unit = { _, _ -> },
     onLinkIncomeEntryToReceivable: (incomeEntryId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
 ) {
@@ -464,13 +467,24 @@ fun HomeScreen(
 
                     Spacer(Modifier.height(24.dp))
                     val hasActiveReceivables = activeReceivablesTotal > 0L
+                    val hasActivePayables = activePayablesTotal > 0L
+                    val hasAnyObligation = hasActiveReceivables || hasActivePayables
+                    val obligationLabel = when {
+                        hasActiveReceivables && hasActivePayables ->
+                            "Piutang ${IdrAndWib.formatIdr(activeReceivablesTotal, compact = true)} · Utang ${IdrAndWib.formatIdr(activePayablesTotal, compact = true)}"
+                        hasActiveReceivables ->
+                            "Piutang aktif · ${IdrAndWib.formatIdr(activeReceivablesTotal)} ($activeReceivablesCount)"
+                        hasActivePayables ->
+                            "Utang aktif · ${IdrAndWib.formatIdr(activePayablesTotal)} ($activePayablesCount)"
+                        else -> "Piutang & Utang · Rp 0"
+                    }
                     OutlinedCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onOpenReceivables),
                         border = BorderStroke(
                             1.dp,
-                            if (hasActiveReceivables) UangmuColors.BorderStrong else UangmuColors.Border
+                            if (hasAnyObligation) UangmuColors.BorderStrong else UangmuColors.Border
                         ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -482,14 +496,10 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (hasActiveReceivables) {
-                                    "Piutang aktif · ${IdrAndWib.formatIdr(activeReceivablesTotal)} ($activeReceivablesCount)"
-                                } else {
-                                    "Piutang & Talangan · Rp 0"
-                                },
+                                text = obligationLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (hasActiveReceivables) UangmuColors.Ink else UangmuColors.InkMuted
+                                color = if (hasAnyObligation) UangmuColors.Ink else UangmuColors.InkMuted
                             )
                             Text("›", fontSize = 18.sp, color = UangmuColors.InkMuted)
                         }
@@ -571,6 +581,12 @@ fun HomeScreen(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
                                             Text("Tambah dana", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onMarkIncomeLoan(inc.id) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Utang", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                         TextButton(
                                             onClick = { onReclassifyEntryKind(inc.id, TransactionKind.TRANSFER) },
@@ -703,11 +719,13 @@ fun HomeScreen(
                                     TransactionKind.EXPENSE -> {
                                         if (item.needsContext) append(" · tambah keterangan?")
                                         if (item.lentActive > 0L) append(" · Talangan ${IdrAndWib.formatIdr(item.lentActive)}")
+                                        if (item.debtRepaidTotal > 0L) append(" · Bayar utang ${IdrAndWib.formatIdr(item.debtRepaidTotal)}")
                                     }
                                     TransactionKind.INCOME -> {
                                         when (item.incomeDisposition) {
                                             IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana")
                                             IncomeDisposition.RECEIVABLE_REPAYMENT -> append(" · Pelunasan")
+                                            IncomeDisposition.LOAN_BORROWED -> append(" · Utang (pinjaman)")
                                             IncomeDisposition.UNASSIGNED -> append(" · Perlu ditandai")
                                         }
                                     }

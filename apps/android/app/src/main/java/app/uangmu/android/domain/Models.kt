@@ -97,7 +97,8 @@ enum class TransactionKind(val value: String) {
 enum class IncomeDisposition(val value: String) {
     UNASSIGNED("unassigned"),
     CYCLE_TOPUP("cycle_topup"),
-    RECEIVABLE_REPAYMENT("receivable_repayment");
+    RECEIVABLE_REPAYMENT("receivable_repayment"),
+    LOAN_BORROWED("loan_borrowed");
 
     companion object {
         fun fromValue(raw: String?): IncomeDisposition =
@@ -147,6 +148,53 @@ data class ReceivableSettlement(
     val amount: Long,
     val signalLogId: String?,
     val incomeEntryId: String? = null,
+    val note: String?,
+    val createdAt: String
+)
+
+enum class PayableOrigin(val value: String) {
+    DITALANGIN("ditalangin"),
+    CASH_LOAN("cash_loan");
+
+    companion object {
+        fun fromValue(raw: String?): PayableOrigin =
+            entries.firstOrNull { it.value == raw } ?: DITALANGIN
+    }
+}
+
+enum class PayableStatus(val value: String) {
+    ACTIVE("active"),
+    SETTLED("settled");
+
+    companion object {
+        fun fromValue(raw: String?): PayableStatus =
+            entries.firstOrNull { it.value == raw } ?: ACTIVE
+    }
+}
+
+data class PayableRecord(
+    val id: String,
+    val cycleId: String,
+    val entryId: String?,
+    val counterparty: String,
+    val origin: PayableOrigin,
+    val amountTotal: Long,
+    val amountSettled: Long,
+    val status: PayableStatus,
+    val note: String?,
+    val occurredDateKey: String,
+    val createdAt: String,
+    val updatedAt: String
+) {
+    val remainingAmount: Long
+        get() = if (status == PayableStatus.ACTIVE) maxOf(0L, amountTotal - amountSettled) else 0L
+}
+
+data class PayableSettlement(
+    val id: String,
+    val payableId: String,
+    val amount: Long,
+    val expenseEntryId: String?,
     val note: String?,
     val createdAt: String
 )
@@ -285,7 +333,8 @@ data class UangmuEntry(
     val lentTotal: Long = 0L,
     val lentSettled: Long = 0L,
     val lentActive: Long = 0L,
-    val settledOutTotal: Long = 0L
+    val settledOutTotal: Long = 0L,
+    val debtRepaidTotal: Long = 0L
 ) {
     val needsContext: Boolean
         get() = whatPriority <= FieldPriority.RAIL_FALLBACK
@@ -297,6 +346,9 @@ data class UangmuEntry(
 
     val remainingUnlinkedIncome: Long
         get() = if (kind == TransactionKind.INCOME) maxOf(0L, amount - settledOutTotal) else 0L
+
+    val remainingUnlinkedDebtPayment: Long
+        get() = if (kind == TransactionKind.EXPENSE) maxOf(0L, amount - lentTotal - debtRepaidTotal) else 0L
 }
 
 data class HandlerSignalLog(
@@ -381,5 +433,6 @@ data class RunwaySnapshot(
     val health: RunwayHealthState,
     val dailySummaries: Map<String, DayRunwaySummary> = emptyMap(),
     val entryImpacts: Map<String, EntryOverspendImpact> = emptyMap(),
-    val addedIncomeFunds: Long = 0L
+    val addedIncomeFunds: Long = 0L,
+    val activeDebtTotal: Long = 0L
 )

@@ -26,6 +26,9 @@ import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
 import app.uangmu.android.domain.LogExporter
 import app.uangmu.android.domain.ParsedSignal
+import app.uangmu.android.domain.PayableOrigin
+import app.uangmu.android.domain.PayableRecord
+import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.ReceivableMatcher
@@ -2478,5 +2481,75 @@ class DomainTests {
         assertEquals(200_000L, healedSnap.remainingSavingsTarget) // healed up to plannedSavings
         assertEquals(90_000L, healedSnap.todayAllowance)
         assertEquals(1_010_000L, healedSnap.remainingFunds)
+    }
+
+    @Test
+    fun runwayEngineTracksDitalanginAndCashLoanWithoutDoubleCounting() {
+        val cycle = CycleConfig(
+            id = "c1",
+            startDateKey = "2026-10-01",
+            targetDateKey = "2026-10-11", // 10 days
+            totalFunds = 1_000_000L,
+            dailyTarget = 80_000L, // spendable 800k, savings 200k
+            savingsTarget = 200_000L,
+            isActive = true,
+            createdAt = "2026-10-01T00:00:00.000Z",
+            updatedAt = "2026-10-01T00:00:00.000Z"
+        )
+
+        // 1. Ditalangin / PayLater: Rp 50.000 on Day 1 reduces Day 1 allowance & remainingFunds.
+        val ditalanginActive = PayableRecord(
+            id = "p1", cycleId = "c1", entryId = null,
+            counterparty = "Budi", origin = PayableOrigin.DITALANGIN,
+            amountTotal = 50_000L, amountSettled = 0L, status = PayableStatus.ACTIVE,
+            note = "Nasi padang", occurredDateKey = "2026-10-01",
+            createdAt = "2026-10-01T05:00:00.000Z", updatedAt = "2026-10-01T05:00:00.000Z"
+        )
+        val snapBeforeRepay = RunwayEngine.computeRunwaySnapshot(
+            cycle, emptyList(), todayDateKey = "2026-10-01", payables = listOf(ditalanginActive)
+        )
+        assertEquals(30_000L, snapBeforeRepay.safeToSpendToday)
+        assertEquals(950_000L, snapBeforeRepay.remainingFunds)
+        assertEquals(50_000L, snapBeforeRepay.totalSpent)
+        assertEquals(50_000L, snapBeforeRepay.activeDebtTotal)
+
+        // Paying it off on Day 2 with a linked EXPENSE (debtRepaidTotal = 50k) must NOT double-count or erase spend.
+        val ditalanginSettled = ditalanginActive.copy(amountSettled = 50_000L, status = PayableStatus.SETTLED)
+        val repayExpense = mkEntry("rep1", 50_000L, "2026-10-02").copy(debtRepaidTotal = 50_000L)
+        val snapAfterRepay = RunwayEngine.computeRunwaySnapshot(
+            cycle, listOf(repayExpense), todayDateKey = "2026-10-02", payables = listOf(ditalanginSettled)
+        )
+        assertEquals(50_000L, snapAfterRepay.totalSpent)
+        assertEquals(950_000L, snapAfterRepay.remainingFunds)
+        assertEquals(0L, snapAfterRepay.activeDebtTotal)
+
+        // 2. Cash loan: borrowed income adds 0 to totalFunds/todayAllowance, tracks activeDebtTotal,
+        // and linked repayment expense keeps totalSpent == 0.
+        val loanIncome = mkEntry("inc-loan", 200_000L, "2026-10-01", kind = TransactionKind.INCOME)
+            .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.LOAN_BORROWED)
+        val cashLoanActive = PayableRecord(
+            id = "p2", cycleId = "c1", entryId = "inc-loan",
+            counterparty = "Alice", origin = PayableOrigin.CASH_LOAN,
+            amountTotal = 200_000L, amountSettled = 0L, status = PayableStatus.ACTIVE,
+            note = null, occurredDateKey = "2026-10-01",
+            createdAt = "2026-10-01T06:00:00.000Z", updatedAt = "2026-10-01T06:00:00.000Z"
+        )
+        val snapLoanActive = RunwayEngine.computeRunwaySnapshot(
+            cycle, listOf(loanIncome), todayDateKey = "2026-10-01", payables = listOf(cashLoanActive)
+        )
+        assertEquals(1_000_000L, snapLoanActive.totalFunds)
+        assertEquals(80_000L, snapLoanActive.todayAllowance)
+        assertEquals(0L, snapLoanActive.totalSpent)
+        assertEquals(1_000_000L, snapLoanActive.actualSaved)
+        assertEquals(200_000L, snapLoanActive.activeDebtTotal)
+
+        val cashLoanSettled = cashLoanActive.copy(amountSettled = 200_000L, status = PayableStatus.SETTLED)
+        val loanRepayExpense = mkEntry("rep2", 200_000L, "2026-10-02").copy(debtRepaidTotal = 200_000L)
+        val snapLoanSettled = RunwayEngine.computeRunwaySnapshot(
+            cycle, listOf(loanIncome, loanRepayExpense), todayDateKey = "2026-10-02", payables = listOf(cashLoanSettled)
+        )
+        assertEquals(0L, snapLoanSettled.totalSpent)
+        assertEquals(1_000_000L, snapLoanSettled.actualSaved)
+        assertEquals(0L, snapLoanSettled.activeDebtTotal)
     }
 }

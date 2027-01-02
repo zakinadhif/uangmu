@@ -54,6 +54,7 @@ import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.InlineMathEvaluator
+import app.uangmu.android.domain.PayableRecord
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
@@ -80,6 +81,7 @@ fun EntryDetailSheet(
     impact: EntryOverspendImpact?,
     receivables: List<ReceivableRecord> = emptyList(),
     activeReceivables: List<ReceivableRecord> = emptyList(),
+    activePayables: List<PayableRecord> = emptyList(),
     onDismiss: () -> Unit,
     onToggleDispute: (entryId: String, nextStatus: EntryStatus) -> Unit,
     onSaveEdit: (entryId: String, amount: Long, merchant: String, note: String?) -> Unit,
@@ -90,7 +92,9 @@ fun EntryDetailSheet(
     onForgiveReceivable: (receivableId: String) -> Unit = {},
     onReclassifyKind: (entryId: String, kind: TransactionKind) -> Unit = { _, _ -> },
     onSetIncomeDisposition: (entryId: String, disposition: IncomeDisposition) -> Unit = { _, _ -> },
-    onLinkIncomeToReceivable: (incomeEntryId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
+    onLinkIncomeToReceivable: (incomeEntryId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> },
+    onMarkIncomeAsLoan: (entryId: String) -> Unit = {},
+    onLinkExpenseToPayable: (expenseEntryId: String, payableId: String, amount: Long) -> Unit = { _, _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // Key UI state strictly on entry.id so background syncs never collapse dropdowns or exit edit mode
@@ -194,11 +198,14 @@ fun EntryDetailSheet(
                             else if (impact != null && impact.absorbedBySavings > 0L)
                                 append(" · Diserap tabungan -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
                             else append(" · Dalam jatah harian")
+                            if (entry.debtRepaidTotal > 0L)
+                                append(" · Bayar utang ${IdrAndWib.formatIdr(entry.debtRepaidTotal)}")
                         }
                         TransactionKind.INCOME -> {
                             when (entry.incomeDisposition) {
                                 IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana siklus")
                                 IncomeDisposition.RECEIVABLE_REPAYMENT -> append(" · Pelunasan talangan")
+                                IncomeDisposition.LOAN_BORROWED -> append(" · Utang (pinjaman)")
                                 IncomeDisposition.UNASSIGNED -> append(" · Perlu ditandai")
                             }
                         }
@@ -381,6 +388,15 @@ fun EntryDetailSheet(
                         selected = entry.incomeDisposition == IncomeDisposition.CYCLE_TOPUP,
                         onClick = { onSetIncomeDisposition(entry.id, IncomeDisposition.CYCLE_TOPUP) },
                         label = { Text("Tambah dana siklus", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = entry.incomeDisposition == IncomeDisposition.LOAN_BORROWED,
+                        onClick = { onMarkIncomeAsLoan(entry.id) },
+                        label = { Text("Utang (pinjaman)", fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = UangmuColors.Ink,
                             selectedLabelColor = Color.White
@@ -678,6 +694,42 @@ fun EntryDetailSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (linkedActive.isEmpty()) "Nalangin / bagi tagihan?" else "Atur ulang talangan")
+                }
+            }
+
+            if (entry.debtRepaidTotal > 0L) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Ditautkan bayar utang: ${IdrAndWib.formatIdr(entry.debtRepaidTotal)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = UangmuColors.Healthy
+                )
+            }
+            val remDebtPay = entry.remainingUnlinkedDebtPayment
+            if (!isDisputed && remDebtPay > 0L && activePayables.isNotEmpty()) {
+                val orderedPayables = activePayables.sortedWith(
+                    compareByDescending<PayableRecord> { it.remainingAmount == remDebtPay }
+                        .thenBy { it.createdAt }
+                )
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "BAYAR UTANG",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = UangmuColors.InkMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                orderedPayables.forEach { p ->
+                    val applyAmount = minOf(remDebtPay, p.remainingAmount)
+                    OutlinedButton(
+                        onClick = { onLinkExpenseToPayable(entry.id, p.id, applyAmount) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Bayar utang ${p.counterparty} (${IdrAndWib.formatIdr(p.remainingAmount)})")
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
             }

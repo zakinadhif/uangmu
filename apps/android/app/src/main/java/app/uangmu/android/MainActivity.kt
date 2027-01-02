@@ -29,6 +29,7 @@ import app.uangmu.android.data.IngestionRepository
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
+import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SignalReparseOutcome
@@ -112,6 +113,12 @@ private fun UangmuApp() {
     }
     val activeReceivables = remember(receivables) {
         receivables.filter { it.status == ReceivableStatus.ACTIVE }
+    }
+    val payables = remember(dbVersion, cycle?.id) {
+        if (cycle != null) repo.db.listCyclePayables(cycle.id) else emptyList()
+    }
+    val activePayables = remember(payables) {
+        payables.filter { it.status == PayableStatus.ACTIVE }
     }
     val settledSignalLogIds = remember(dbVersion) { repo.db.listSettledSignalLogIds() }
     val logs = remember(dbVersion) { repo.db.listSignalLogs(150) }
@@ -279,8 +286,8 @@ private fun UangmuApp() {
             }
         )
     } else {
-        val snapshot = remember(cycle, entries, currentTodayKey) {
-            RunwayEngine.computeRunwaySnapshot(cycle, entries, currentTodayKey)
+        val snapshot = remember(cycle, entries, payables, currentTodayKey) {
+            RunwayEngine.computeRunwaySnapshot(cycle, entries, currentTodayKey, payables)
         }
 
         LaunchedEffect(cycle.id, currentTodayKey, dailySummaryAutoPopupEnabled, screen) {
@@ -343,9 +350,15 @@ private fun UangmuApp() {
                 activeReceivables = activeReceivables,
                 activeReceivablesTotal = activeReceivables.sumOf { it.remainingAmount },
                 activeReceivablesCount = activeReceivables.size,
+                activePayablesTotal = activePayables.sumOf { it.remainingAmount },
+                activePayablesCount = activePayables.size,
                 onOpenReceivables = { receivablesSheetOpen = true },
                 onMarkIncomeTopUp = { id ->
                     repo.db.setEntryIncomeDisposition(id, IncomeDisposition.CYCLE_TOPUP)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onMarkIncomeLoan = { id ->
+                    repo.db.markIncomeEntryAsLoan(id)
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onReclassifyEntryKind = { id, kind ->
@@ -489,6 +502,7 @@ private fun UangmuApp() {
                 impact = snapshot.entryImpacts[selectedEntry.id],
                 receivables = receivables.filter { it.entryId == selectedEntry.id },
                 activeReceivables = activeReceivables,
+                activePayables = activePayables,
                 onDismiss = { selectedEntryId = null },
                 onToggleDispute = { id, status ->
                     repo.db.setEntryStatus(id, status)
@@ -529,6 +543,14 @@ private fun UangmuApp() {
                 onLinkIncomeToReceivable = { incomeEntryId, recId, amt ->
                     repo.db.recordReceivableRepayment(recId, amt, incomeEntryId = incomeEntryId)
                     UangmuRunwayWidget.refreshAll(context)
+                },
+                onMarkIncomeAsLoan = { id ->
+                    repo.db.markIncomeEntryAsLoan(id)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onLinkExpenseToPayable = { expenseEntryId, payableId, amt ->
+                    repo.db.recordPayableRepayment(payableId, amt, expenseEntryId = expenseEntryId)
+                    UangmuRunwayWidget.refreshAll(context)
                 }
             )
         }
@@ -548,6 +570,20 @@ private fun UangmuApp() {
                 },
                 onDelete = { recId ->
                     repo.db.deleteReceivable(recId)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                payables = payables,
+                initialTab = if (activeReceivables.isEmpty() && activePayables.isNotEmpty()) 1 else 0,
+                onAddPayable = { counterparty, amount, origin, note ->
+                    repo.db.createPayable(cycle.id, counterparty, amount, origin, note)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onRepayPayable = { payableId, amt ->
+                    repo.db.recordPayableRepayment(payableId, amt)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onDeletePayable = { payableId ->
+                    repo.db.deletePayable(payableId)
                     UangmuRunwayWidget.refreshAll(context)
                 }
             )

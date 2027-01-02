@@ -570,7 +570,8 @@ class IngestionRepository(private val context: Context) {
         val cycle = db.getActiveCycle() ?: return
         if (cycle.id != cycleId) return
         val entries = db.listCycleEntriesWithEvidences(cycle.id)
-        val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries)
+        val payables = db.listCyclePayables(cycle.id)
+        val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries, payables = payables)
 
         ensureNotificationChannel()
         val title = "${IdrAndWib.formatIdr(signal.amount)} tercatat · ${signal.merchant}"
