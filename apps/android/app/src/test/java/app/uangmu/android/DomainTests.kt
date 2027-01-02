@@ -65,13 +65,13 @@ class DomainTests {
     }
 
     @Test
-    fun parsesBankJagoNotificationsEnAndId() {
+    fun parsesBankJagoNotificationsEnAndRejectsUnobservedFormats() {
         val en = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "1",
                 packageName = "com.jago.digitalBanking",
                 title = "Payment successful",
-                text = "You paid Rp 25.000 to KOPI KENANGAN.",
+                text = "You have paid Rp 25.000 to KOPI KENANGAN.",
                 postedAt = "2026-10-30T05:00:00.000Z"
             )
         )
@@ -81,7 +81,7 @@ class DomainTests {
         assertEquals(25000L, enSig.amount)
         assertEquals("KOPI KENANGAN", enSig.merchant)
 
-        val id = BankJagoHandler.parseNotification(
+        val unobservedIdPaid = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "2",
                 packageName = "com.jago.digitalBanking",
@@ -90,12 +90,9 @@ class DomainTests {
                 postedAt = "2026-10-30T05:00:00.000Z"
             )
         )
-        val idSig = (id as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, idSig.kind)
-        assertEquals(18500L, idSig.amount)
-        assertEquals("WARTEG BAHARI", idSig.merchant)
+        assertTrue(unobservedIdPaid is HandlerParseResult.Unparsed)
 
-        val pocket = BankJagoHandler.parseNotification(
+        val unobservedPocketId = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "3",
                 packageName = "com.jago.digitalBanking",
@@ -104,7 +101,7 @@ class DomainTests {
                 postedAt = "2026-10-30T05:00:00.000Z"
             )
         )
-        assertEquals(TransactionKind.TRANSFER, (pocket as HandlerParseResult.Parsed).signal.kind)
+        assertTrue(unobservedPocketId is HandlerParseResult.Unparsed)
 
         val otp = BankJagoHandler.parseNotification(
             RawNotificationInput(
@@ -159,7 +156,7 @@ class DomainTests {
         assertEquals(85490L, enBigSig.amount)
         assertEquals("GoPay", enBigSig.merchant)
 
-        // 3. ID variants
+        // 3. Unobserved ID variants stay Unparsed (no synthetic archetypes)
         val idVia1 = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "via-3",
@@ -169,11 +166,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(idVia1 is HandlerParseResult.Parsed)
-        val idVia1Sig = (idVia1 as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, idVia1Sig.kind)
-        assertEquals(33300L, idVia1Sig.amount)
-        assertEquals("GoPay", idVia1Sig.merchant)
+        assertTrue(idVia1 is HandlerParseResult.Unparsed)
 
         val idVia2 = BankJagoHandler.parseNotification(
             RawNotificationInput(
@@ -184,13 +177,9 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(idVia2 is HandlerParseResult.Parsed)
-        val idVia2Sig = (idVia2 as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, idVia2Sig.kind)
-        assertEquals(42500L, idVia2Sig.amount)
-        assertEquals("GoPay", idVia2Sig.merchant)
+        assertTrue(idVia2 is HandlerParseResult.Unparsed)
 
-        // 4. Optional source pocket clause
+        // 4. Unobserved source pocket clause stays Unparsed
         val withPocket = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "via-5",
@@ -200,11 +189,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(withPocket is HandlerParseResult.Parsed)
-        val withPocketSig = (withPocket as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, withPocketSig.kind)
-        assertEquals(20000L, withPocketSig.amount)
-        assertEquals("GoPay", withPocketSig.merchant)
+        assertTrue(withPocket is HandlerParseResult.Unparsed)
 
         // 5. Top-up regression check
         val topUp = BankJagoHandler.parseNotification(
@@ -222,7 +207,7 @@ class DomainTests {
         assertEquals(100000L, topUpSig.amount)
         assertEquals("GoPay", topUpSig.merchant)
 
-        // 6. "at" merchant phrasing and timestamp rejection
+        // 6. Unobserved "at" merchant phrasing and timestamp stay Unparsed
         val atMerchant = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "via-7",
@@ -232,11 +217,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(atMerchant is HandlerParseResult.Parsed)
-        val atMerchantSig = (atMerchant as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, atMerchantSig.kind)
-        assertEquals(50000L, atMerchantSig.amount)
-        assertEquals("INDOMARET", atMerchantSig.merchant)
+        assertTrue(atMerchant is HandlerParseResult.Unparsed)
 
         val atTime = BankJagoHandler.parseNotification(
             RawNotificationInput(
@@ -886,21 +867,21 @@ class DomainTests {
     }
 
     @Test
-    fun parsesIndonesianBankJagoEmailsAndFailedStatus() {
+    fun parsesBankJagoSelfTransferFailedStatusAndRejectsUnobservedIdEmails() {
         val selfTransfer = RawEmailInput(
-            id = "id-1",
-            messageId = "<id-1@test>",
+            id = "en-1",
+            messageId = "<en-1@test>",
             fromAddress = "noreply@jago.com",
             toAddress = "receipts@finci.web.id",
-            subject = "Pembayaran berhasil",
+            subject = "Transaction Successful",
             htmlBody = """
-                <p>Halo JOHN DOE,</p>
+                <p>Hello JOHN DOE,</p>
                 <table>
-                  <tr><td><p class="transfer-table-title">Dari</p></td><td><p class="transfer-table-content">Kantong Utama</p></td></tr>
-                  <tr><td><p class="transfer-table-title">Ke</p></td><td><p class="transfer-table-content">John Doe</p></td></tr>
-                  <tr><td><p class="transfer-table-title">Jumlah</p></td><td><p class="transfer-table-content">Rp 50.000</p></td></tr>
-                  <tr><td><p class="transfer-table-title">Status Transaksi</p></td><td><p class="transfer-table-content">Berhasil</p></td></tr>
-                  <tr><td><p class="transfer-table-title">Tanggal Transaksi</p></td><td><p class="transfer-table-content">30 Oktober 2026, 09.15 WIB</p></td></tr>
+                  <tr><td><p class="transfer-table-title">From</p></td><td><p class="transfer-table-content">Main Pocket</p></td></tr>
+                  <tr><td><p class="transfer-table-title">To</p></td><td><p class="transfer-table-content">John Doe</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Amount</p></td><td><p class="transfer-table-content">Rp 50.000</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Transaction Status</p></td><td><p class="transfer-table-content">Successful</p></td></tr>
+                  <tr><td><p class="transfer-table-title">Transaction Date</p></td><td><p class="transfer-table-content">30 October 2026, 09.15 WIB</p></td></tr>
                 </table>
             """.trimIndent(),
             receivedAt = "2026-10-30T02:20:00.000Z"
@@ -911,12 +892,12 @@ class DomainTests {
         assertEquals("2026-10-30T02:15:00.000Z", selfRes.signal.occurredAt)
 
         val failed = selfTransfer.copy(
-            id = "id-2",
-            htmlBody = selfTransfer.htmlBody!!.replace("Berhasil", "Gagal")
+            id = "en-2",
+            htmlBody = selfTransfer.htmlBody!!.replace("Successful", "Failed")
         )
         assertTrue(BankJagoHandler.parseEmail(failed) is HandlerParseResult.Ignored)
 
-        val movedId = RawEmailInput(
+        val unobservedMovedId = RawEmailInput(
             id = "id-3",
             messageId = "<id-3@test>",
             fromAddress = "noreply@jago.com",
@@ -925,12 +906,9 @@ class DomainTests {
             textBody = "Halo JOHN DOE, Rp 75.000 berhasil dipindahkan dari Kantong Utama ke Kantong Jajan.",
             receivedAt = "2026-10-30T03:00:00.000Z"
         )
-        val movedRes = BankJagoHandler.parseEmail(movedId) as HandlerParseResult.Parsed
-        assertEquals(TransactionKind.TRANSFER, movedRes.signal.kind)
-        assertEquals(75_000L, movedRes.signal.amount)
-        assertEquals("Utama → Jajan", movedRes.signal.merchant)
+        assertTrue(BankJagoHandler.parseEmail(unobservedMovedId) is HandlerParseResult.Unparsed)
 
-        val incomingId = RawEmailInput(
+        val unobservedIncomingId = RawEmailInput(
             id = "id-4",
             messageId = "<id-4@test>",
             fromAddress = "noreply@jago.com",
@@ -939,11 +917,7 @@ class DomainTests {
             textBody = "Halo JOHN DOE, kamu berhasil menerima Rp 120.000 dari akun Alice.",
             receivedAt = "2026-10-30T04:00:00.000Z"
         )
-        val incRes = BankJagoHandler.parseEmail(incomingId) as HandlerParseResult.Parsed
-        assertEquals(TransactionKind.INCOME, incRes.signal.kind)
-        assertEquals(TransactionDirection.IN, incRes.signal.direction)
-        assertEquals(120_000L, incRes.signal.amount)
-        assertEquals("Alice", incRes.signal.merchant)
+        assertTrue(BankJagoHandler.parseEmail(unobservedIncomingId) is HandlerParseResult.Unparsed)
     }
 
     @Test
@@ -1425,7 +1399,7 @@ class DomainTests {
         assertEquals("gopay.notif.paid_at_id", idSig.archetypeId)
         assertEquals(FieldPriority.NOTIF_FACT, idSig.claims.what?.priority)
 
-        // EN variant
+        // Unobserved EN variant stays Unparsed (no synthetic archetypes)
         val enPaid = GoPayHandler.parseNotification(
             RawNotificationInput(
                 id = "gp-2",
@@ -1435,12 +1409,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(enPaid is HandlerParseResult.Parsed)
-        val enSig = (enPaid as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.EXPENSE, enSig.kind)
-        assertEquals(25_000L, enSig.amount)
-        assertEquals("Toko Kopi", enSig.merchant)
-        assertEquals("gopay.notif.paid_at_en", enSig.archetypeId)
+        assertTrue(enPaid is HandlerParseResult.Unparsed)
 
         // Generic platform gets PLATFORM_GENERIC priority
         val genericPlatform = GoPayHandler.parseNotification(
@@ -1464,7 +1433,7 @@ class DomainTests {
                 id = "gp-4",
                 packageName = "com.gojek.gopay",
                 title = "GoPay",
-                text = "Hore, kamu berhasil membayar Rp 50.000 ke OVO!",
+                text = "Hore, kamu berhasil membayar Rp 50.000 di OVO!",
                 postedAt = postedAt
             )
         )
@@ -1638,5 +1607,421 @@ class DomainTests {
         assertTrue(ListenerDiagnostics.isGroupSummaryFlags(ListenerDiagnostics.FLAG_AUTOGROUP_SUMMARY))
         assertFalse(ListenerDiagnostics.isGroupSummaryFlags(16)) // FLAG_AUTO_CANCEL only
         assertFalse(ListenerDiagnostics.isGroupSummaryFlags(0))
+    }
+
+    @Test
+    fun parsesBankJagoTransfersPocketOutAndRejectsSyntheticFormats() {
+        val postedAt = "2027-01-01T15:17:47.984Z"
+
+        // Outgoing transfer EN -> EXPENSE (observed)
+        val transferEn = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "bj-tr-1",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've transferred Rp75.000 to JOHN DOE. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(transferEn is HandlerParseResult.Parsed)
+        val trEnSig = (transferEn as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, trEnSig.kind)
+        assertEquals(TransactionDirection.OUT, trEnSig.direction)
+        assertEquals(75_000L, trEnSig.amount)
+        assertEquals("JOHN DOE", trEnSig.merchant)
+        assertEquals("bank_jago.notif.paid_to_en", trEnSig.archetypeId)
+
+        // Outgoing transfer EN to e-wallet -> TRANSFER
+        val transferEwallet = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "bj-tr-2",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've transferred Rp75.000 to GoPay.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(transferEwallet is HandlerParseResult.Parsed)
+        assertEquals(TransactionKind.TRANSFER, (transferEwallet as HandlerParseResult.Parsed).signal.kind)
+
+        // Pocket outflow EN (observed)
+        val pocketOutEn = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "bj-pk-1",
+                packageName = "com.jago.digitalBanking",
+                title = "Jago",
+                text = "You've moved Rp104.000 out of your GoPay Tabungan Pocket. Need help? Contact Tanya Jago at 1500 746.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(pocketOutEn is HandlerParseResult.Parsed)
+        val pkOutEnSig = (pocketOutEn as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, pkOutEnSig.kind)
+        assertEquals(TransactionDirection.OUT, pkOutEnSig.direction)
+        assertEquals(104_000L, pkOutEnSig.amount)
+        assertEquals("GoPay Tabungan", pkOutEnSig.sourcePocket)
+        assertNull(pkOutEnSig.destinationPocket)
+        assertEquals("Dari GoPay Tabungan", pkOutEnSig.merchant)
+        assertEquals("bank_jago.notif.pocket_out_en", pkOutEnSig.archetypeId)
+
+        // Unobserved formats must stay Unparsed (strict no-synthetic-archetype rule)
+        val unobservedInputs = listOf(
+            RawNotificationInput("bj-un-1", "com.jago.digitalBanking", "Jago", "Kamu telah mentransfer Rp75.000 ke JOHN DOE.", postedAt = postedAt),
+            RawNotificationInput("bj-un-2", "com.jago.digitalBanking", "Jago", "You've moved Rp104.000 into your GoPay Tabungan Pocket.", postedAt = postedAt),
+            RawNotificationInput("bj-un-3", "com.jago.digitalBanking", "Jago", "You've transferred Rp104.000 to your Main Pocket.", postedAt = postedAt),
+            RawNotificationInput("bj-un-4", "com.jago.digitalBanking", "Jago", "Kamu telah memindahkan Rp104.000 keluar dari Kantong GoPay Tabungan.", postedAt = postedAt),
+            RawNotificationInput("bj-un-5", "com.jago.digitalBanking", "Jago", "Rp104.000 telah dipindahkan ke Kantong GoPay Tabungan.", postedAt = postedAt)
+        )
+        for (input in unobservedInputs) {
+            assertTrue("Expected Unparsed for ${input.id}", BankJagoHandler.parseNotification(input) is HandlerParseResult.Unparsed)
+        }
+
+        // Promo notification ignored
+        val holyLandPromo = BankJagoHandler.parseNotification(
+            RawNotificationInput(
+                id = "bj-pr-1",
+                packageName = "com.jago.digitalBanking",
+                title = "Need cash in the Holy Land? 🏧",
+                text = "Enjoy free cash withdrawals with your Jago or Jago Syariah Card. Tap to see how!",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(holyLandPromo is HandlerParseResult.Ignored)
+
+        // Only observed Bank Jago archetypes registered
+        assertEquals(
+            setOf(
+                "bank_jago.notif.paid_to_en",
+                "bank_jago.notif.via_partner_en",
+                "bank_jago.notif.pocket_out_en",
+                "bank_jago.email.tx_summary",
+                "bank_jago.email.pocket_move_en",
+                "bank_jago.email.incoming_en"
+            ),
+            BankJagoHandler.archetypes.map { it.id }.toSet()
+        )
+    }
+
+    @Test
+    fun parsesGoPayTopUpIncomingIgnoresPromosAndRejectsSyntheticFormats() {
+        val postedAt = "2027-01-01T15:01:52.340Z"
+
+        // Top up ID with source bank (observed)
+        val topupId = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-tu-1",
+                packageName = "com.gojek.gopay",
+                title = "Top up berhasil",
+                text = "Top up Rp92.000 via BNI udah masuk.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(topupId is HandlerParseResult.Parsed)
+        val tuIdSig = (topupId as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, tuIdSig.kind)
+        assertEquals(TransactionDirection.IN, tuIdSig.direction)
+        assertEquals(92_000L, tuIdSig.amount)
+        assertEquals("Top up via BNI", tuIdSig.merchant)
+        assertEquals("gopay.notif.topup_id", tuIdSig.archetypeId)
+        assertEquals("GoPay", tuIdSig.claims.paymentRail?.value)
+
+        // Incoming product credit ID (observed)
+        val incProductId = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-in-1",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Anda telah menerima Tabungan by Jago sebanyak Rp92.000.",
+                postedAt = postedAt
+            )
+        )
+        assertTrue(incProductId is HandlerParseResult.Parsed)
+        val incProdSig = (incProductId as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.INCOME, incProdSig.kind)
+        assertEquals(TransactionDirection.IN, incProdSig.direction)
+        assertEquals(92_000L, incProdSig.amount)
+        assertEquals("Tabungan by Jago", incProdSig.merchant)
+        assertEquals("gopay.notif.incoming_id", incProdSig.archetypeId)
+        assertEquals("GoPay", incProdSig.claims.paymentRail?.value)
+
+        // Unobserved formats must stay Unparsed (strict no-synthetic-archetype rule)
+        val unobservedInputs = listOf(
+            RawNotificationInput("gp-un-1", "com.gojek.gopay", "Top up berhasil", "Top up Rp50.000 udah masuk.", postedAt = postedAt),
+            RawNotificationInput("gp-un-2", "com.gojek.gopay", "Top up successful", "Top up of Rp92.000 via BNI is successful.", postedAt = postedAt),
+            RawNotificationInput("gp-un-3", "com.gojek.gopay", "GoPay", "Kamu menerima Rp50.000 dari Budi.", postedAt = postedAt),
+            RawNotificationInput("gp-un-4", "com.gojek.gopay", "GoPay", "You've received Rp50.000 from Alice.", postedAt = postedAt)
+        )
+        for (input in unobservedInputs) {
+            assertTrue("Expected Unparsed for ${input.id}", GoPayHandler.parseNotification(input) is HandlerParseResult.Unparsed)
+        }
+
+        // Promo & insight false-positive guards
+        val ignoredInputs = listOf(
+            RawNotificationInput("gp-fp-1", "com.gojek.gopay", "GoPay", "Anda telah menerima voucher cashback sebanyak Rp50.000.", postedAt = postedAt),
+            RawNotificationInput("gp-fp-2", "com.gojek.gopay", "GoPay", "Anda telah menerima GoPay Coins sebanyak Rp5.000.", postedAt = postedAt),
+            RawNotificationInput("gp-fp-3", "com.gojek.gopay", "0% khusus yang terpilih", "Aktifkan GoPay Later sekarang, bunga SELALU 0%!", postedAt = postedAt),
+            RawNotificationInput("gp-fp-4", "com.gojek.gopay", "Netflix & Chill, GRATIS 1 Bulan!", "User, ambil voucher Netflix GRATIS 1 bulan! Klaim sekarang!", postedAt = postedAt),
+            RawNotificationInput("gp-fp-5", "com.gojek.gopay", "Lanjutin pembelian tiket XXI-mu", "Dapetin GRATIS biaya admin!", postedAt = postedAt),
+            RawNotificationInput("gp-fp-6", "com.gojek.gopay", "Ada hadiah kalo kamu transfer", "Tiap kamu transfer ke sesama GoPay, ada kartu gosok berhadiah s.d. 100rb Coins.", postedAt = postedAt),
+            RawNotificationInput("gp-fp-7", "com.gojek.gopay", "See what you spent on last month", "You spent on 8 categories in December. Learn more to stay in control of your expenses.", postedAt = postedAt),
+            RawNotificationInput("gp-fp-8", "com.gojek.gopay", "See what you spent on last month", "You spent Rp500.000 on 8 categories in December. Learn more to stay in control of your expenses.", postedAt = postedAt)
+        )
+        for (input in ignoredInputs) {
+            assertTrue("Expected ignored for ${input.id}", GoPayHandler.parseNotification(input) is HandlerParseResult.Ignored)
+        }
+
+        // Only observed GoPay archetypes registered
+        assertEquals(
+            setOf(
+                "gopay.notif.paid_at_id",
+                "gopay.notif.topup_id",
+                "gopay.notif.incoming_id"
+            ),
+            GoPayHandler.archetypes.map { it.id }.toSet()
+        )
+    }
+
+    @Test
+    fun reparsesFourPreviouslyUnparsedLogPayloads() {
+        val logTransfer = HandlerSignalLog(
+            id = "rep-1",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Format notifikasi Bank Jago belum cocok dengan arketipe yang dikenali",
+            rawSummary = "Jago — You've transferred Rp75.000 to JOHN DOE. Need help? Contact Tanya Jago at 1500 746.",
+            rawPayload = """{"packageName":"com.jago.digitalBanking","title":"Jago","text":"You've transferred Rp75.000 to JOHN DOE. Need help? Contact Tanya Jago at 1500 746.","bigText":"You've transferred Rp75.000 to JOHN DOE. Need help? Contact Tanya Jago at 1500 746.","subText":null,"postedAt":"2027-01-01T15:17:47.984Z"}""",
+            linkedEntryId = null,
+            occurredAt = "2027-01-01T15:17:47.984Z",
+            createdAt = "2027-01-01T15:17:48.273Z"
+        )
+        val res1 = SignalReparser.reparse(logTransfer)
+        assertTrue(res1 is SignalReparseOutcome.Parsed)
+        val sig1 = (res1 as SignalReparseOutcome.Parsed).signal
+        assertEquals(TransactionKind.EXPENSE, sig1.kind)
+        assertEquals(75_000L, sig1.amount)
+        assertEquals("JOHN DOE", sig1.merchant)
+
+        val logPocketMove = HandlerSignalLog(
+            id = "rep-2",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Format notifikasi Bank Jago belum cocok dengan arketipe yang dikenali",
+            rawSummary = "Jago — You've moved Rp104.000 out of your GoPay Tabungan Pocket. Need help? Contact Tanya Jago at 1500 746.",
+            rawPayload = """{"packageName":"com.jago.digitalBanking","title":"Jago","text":"You've moved Rp104.000 out of your GoPay Tabungan Pocket. Need help? Contact Tanya Jago at 1500 746.","bigText":"You've moved Rp104.000 out of your GoPay Tabungan Pocket. Need help? Contact Tanya Jago at 1500 746.","subText":null,"postedAt":"2027-01-01T15:06:00.490Z"}""",
+            linkedEntryId = null,
+            occurredAt = "2027-01-01T15:06:00.490Z",
+            createdAt = "2027-01-01T15:06:00.740Z"
+        )
+        val res2 = SignalReparser.reparse(logPocketMove)
+        assertTrue(res2 is SignalReparseOutcome.Parsed)
+        val sig2 = (res2 as SignalReparseOutcome.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, sig2.kind)
+        assertEquals(104_000L, sig2.amount)
+        assertEquals("Dari GoPay Tabungan", sig2.merchant)
+
+        val logGopayIncoming = HandlerSignalLog(
+            id = "rep-3",
+            handlerId = "gopay",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Format notifikasi GoPay belum cocok dengan arketipe yang dikenali",
+            rawSummary = "GoPay — Anda telah menerima Tabungan by Jago sebanyak Rp92.000.",
+            rawPayload = """{"packageName":"com.gojek.gopay","title":"GoPay","text":"Anda telah menerima Tabungan by Jago sebanyak Rp92.000.","bigText":"Anda telah menerima Tabungan by Jago sebanyak Rp92.000.","subText":null,"postedAt":"2027-01-01T15:01:52.495Z"}""",
+            linkedEntryId = null,
+            occurredAt = "2027-01-01T15:01:52.495Z",
+            createdAt = "2027-01-01T15:01:52.730Z"
+        )
+        val res3 = SignalReparser.reparse(logGopayIncoming)
+        assertTrue(res3 is SignalReparseOutcome.Parsed)
+        val sig3 = (res3 as SignalReparseOutcome.Parsed).signal
+        assertEquals(TransactionKind.INCOME, sig3.kind)
+        assertEquals(92_000L, sig3.amount)
+        assertEquals("Tabungan by Jago", sig3.merchant)
+
+        val logGopayTopup = HandlerSignalLog(
+            id = "rep-4",
+            handlerId = "gopay",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "Format notifikasi GoPay belum cocok dengan arketipe yang dikenali",
+            rawSummary = "Top up berhasil — Top up Rp92.000 via BNI udah masuk.",
+            rawPayload = """{"packageName":"com.gojek.gopay","title":"Top up berhasil","text":"Top up Rp92.000 via BNI udah masuk.","bigText":"Top up Rp92.000 via BNI udah masuk.","subText":null,"postedAt":"2027-01-01T15:01:52.340Z"}""",
+            linkedEntryId = null,
+            occurredAt = "2027-01-01T15:01:52.340Z",
+            createdAt = "2027-01-01T15:01:52.629Z"
+        )
+        val res4 = SignalReparser.reparse(logGopayTopup)
+        assertTrue(res4 is SignalReparseOutcome.Parsed)
+        val sig4 = (res4 as SignalReparseOutcome.Parsed).signal
+        assertEquals(TransactionKind.TRANSFER, sig4.kind)
+        assertEquals(92_000L, sig4.amount)
+        assertEquals("Top up via BNI", sig4.merchant)
+    }
+
+    private fun parseFlatJsonLine(line: String): Map<String, String?> {
+        val map = linkedMapOf<String, String?>()
+        var pos = 0
+        fun skipWs() {
+            while (pos < line.length && line[pos].isWhitespace()) pos++
+        }
+        fun parseString(): String {
+            skipWs()
+            require(pos < line.length && line[pos] == '"') { "Expected string quote at $pos in $line" }
+            pos++
+            val sb = StringBuilder()
+            while (pos < line.length) {
+                val ch = line[pos++]
+                when (ch) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        require(pos < line.length) { "Truncated escape at $pos" }
+                        when (val esc = line[pos++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'u' -> {
+                                val hex = line.substring(pos, pos + 4)
+                                pos += 4
+                                sb.append(hex.toInt(16).toChar())
+                            }
+                            else -> error("Unsupported escape \\$esc")
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            error("Unterminated string in $line")
+        }
+
+        skipWs()
+        require(pos < line.length && line[pos] == '{') { "Expected '{' in $line" }
+        pos++
+        skipWs()
+        if (pos < line.length && line[pos] == '}') return map
+        while (pos < line.length) {
+            val key = parseString()
+            skipWs()
+            require(pos < line.length && line[pos] == ':') { "Expected ':' after $key" }
+            pos++
+            skipWs()
+            val value = if (line.startsWith("null", pos)) {
+                pos += 4
+                null
+            } else {
+                parseString()
+            }
+            map[key] = value
+            skipWs()
+            when (line[pos]) {
+                ',' -> pos++
+                '}' -> return map
+                else -> error("Expected ',' or '}' at $pos in $line")
+            }
+        }
+        error("Unterminated object in $line")
+    }
+
+    @Test
+    fun validatesAllHandlerArchetypeSampleFixtures() {
+        val stream = checkNotNull(
+            javaClass.classLoader?.getResourceAsStream("fixtures/archetypes/notification-samples.jsonl")
+        ) { "Missing notification-samples.jsonl fixture" }
+        val lines = stream.bufferedReader(Charsets.UTF_8).use { it.readLines() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        assertTrue(lines.isNotEmpty())
+
+        val coveredNotifArchetypes = mutableSetOf<String>()
+        val seenIds = mutableSetOf<String>()
+
+        for (line in lines) {
+            val row = parseFlatJsonLine(line)
+            val id = checkNotNull(row["id"]) { "Missing id in $line" }
+            assertTrue("Duplicate fixture id: $id", seenIds.add(id))
+            assertEquals("Only observed samples are allowed in fixtures ($id)", "observed", row["provenance"])
+            val expectedHandlerId = checkNotNull(row["handlerId"]) { "Missing handlerId in $id" }
+            val expectedArchetypeId = checkNotNull(row["archetypeId"]) { "Missing archetypeId in $id" }
+            val expectedOutcome = checkNotNull(row["expectedOutcome"]) { "Missing expectedOutcome in $id" }
+            val expectedAmount = row["expectedAmount"]?.toLong()
+            val expectedMerchant = row["expectedMerchant"]
+            val expectedSourcePocket = row["expectedSourcePocket"]
+            val expectedDestinationPocket = row["expectedDestinationPocket"]
+
+            val notif = RawNotificationInput(
+                id = id,
+                packageName = checkNotNull(row["packageName"]) { "Missing packageName in $id" },
+                title = row["title"].orEmpty(),
+                text = row["text"].orEmpty(),
+                postedAt = checkNotNull(row["postedAt"]) { "Missing postedAt in $id" }
+            )
+            val handler = checkNotNull(HandlerRegistry.findForNotification(notif)) {
+                "No handler found for fixture $id (${notif.packageName})"
+            }
+            assertEquals("Handler mismatch for $id", expectedHandlerId, handler.id)
+
+            val result = handler.parseNotification(notif)
+            if (expectedOutcome == "ignored") {
+                assertTrue("Expected Ignored for $id, got $result", result is HandlerParseResult.Ignored)
+            } else {
+                assertTrue("Expected Parsed for $id, got $result", result is HandlerParseResult.Parsed)
+                val sig = (result as HandlerParseResult.Parsed).signal
+                assertEquals("Archetype mismatch for $id", expectedArchetypeId, sig.archetypeId)
+                assertEquals("Outcome mismatch for $id", expectedOutcome, sig.kind.value)
+                assertEquals("Amount mismatch for $id", expectedAmount, sig.amount)
+                assertEquals("Merchant mismatch for $id", expectedMerchant, sig.merchant)
+                assertEquals("Source pocket mismatch for $id", expectedSourcePocket, sig.sourcePocket)
+                assertEquals("Destination pocket mismatch for $id", expectedDestinationPocket, sig.destinationPocket)
+                coveredNotifArchetypes.add(sig.archetypeId)
+            }
+        }
+
+        val registeredNotifArchetypes = HandlerRegistry.handlers
+            .flatMap { it.archetypes }
+            .filter { it.channel == InputChannel.ANDROID_NOTIFICATION }
+            .map { it.id }
+            .toSet()
+        val missingNotifArchetypes = registeredNotifArchetypes - coveredNotifArchetypes
+        assertTrue("Missing notification archetype samples: $missingNotifArchetypes", missingNotifArchetypes.isEmpty())
+
+        // Email fixtures — verify all registered EMAIL archetypes are covered by real observed fixtures
+        val emailExpectations = listOf(
+            Triple("jago_qris-payment.eml", "bank_jago.email.tx_summary", TransactionKind.EXPENSE),
+            Triple("jago_pocket-transfer.eml", "bank_jago.email.pocket_move_en", TransactionKind.TRANSFER),
+            Triple("jago_incoming-transfer.eml", "bank_jago.email.incoming_en", TransactionKind.INCOME)
+        )
+        val coveredEmailArchetypes = mutableSetOf<String>()
+        for ((fileName, expectedArch, expectedKind) in emailExpectations) {
+            val email = loadEmailFixture(fileName)
+            val handler = checkNotNull(HandlerRegistry.findForEmail(email)) {
+                "No email handler found for $fileName"
+            }
+            val result = handler.parseEmail(email)
+            assertTrue("Expected Parsed for $fileName, got $result", result is HandlerParseResult.Parsed)
+            val sig = (result as HandlerParseResult.Parsed).signal
+            assertEquals("Archetype mismatch for $fileName", expectedArch, sig.archetypeId)
+            assertEquals("Kind mismatch for $fileName", expectedKind, sig.kind)
+            coveredEmailArchetypes.add(sig.archetypeId)
+        }
+
+        val registeredEmailArchetypes = HandlerRegistry.handlers
+            .flatMap { it.archetypes }
+            .filter { it.channel == InputChannel.EMAIL }
+            .map { it.id }
+            .toSet()
+        val missingEmailArchetypes = registeredEmailArchetypes - coveredEmailArchetypes
+        assertTrue("Missing email archetype samples: $missingEmailArchetypes", missingEmailArchetypes.isEmpty())
     }
 }
