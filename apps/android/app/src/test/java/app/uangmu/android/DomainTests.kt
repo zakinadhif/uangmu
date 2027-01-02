@@ -35,6 +35,7 @@ import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.RunwayHealthState
 import app.uangmu.android.domain.SignalReparseOutcome
 import app.uangmu.android.domain.SignalReparser
+import app.uangmu.android.domain.SlotTemplateCompiler
 import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
@@ -2120,5 +2121,57 @@ class DomainTests {
             maxCount = 2
         )
         assertEquals(setOf("prune-cap", "prune-old"), toPrune.toSet())
+    }
+
+    @Test
+    fun compilesAndMatchesDeclarativeSlotTemplates() {
+        val help = mapOf("help" to "Need help? Call 1500 746.")
+
+        // 1. Named slots in either order + optional boilerplate fragment
+        val paid = SlotTemplateCompiler.compile("You have paid {amount} to {merchant}.{help?}", help)
+        val paidWithHelp = paid.match("You have paid Rp 12.000 to RM MITRA QR. Need help? Call 1500 746.")
+        assertEquals(mapOf("amount" to "12.000", "merchant" to "RM MITRA QR"), paidWithHelp)
+        val paidWithoutHelp = paid.match("You have paid Rp 12.000 to RM MITRA QR.")
+        assertEquals(mapOf("amount" to "12.000", "merchant" to "RM MITRA QR"), paidWithoutHelp)
+
+        val reversed = SlotTemplateCompiler.compile("Anda telah menerima {source} sebanyak {amount}.")
+        val revHit = reversed.match("Anda telah menerima Tabungan by Jago sebanyak Rp92.000.")
+        assertEquals(mapOf("source" to "Tabungan by Jago", "amount" to "92.000"), revHit)
+
+        // 2. Rejects shorthand amounts & non-anchored substrings
+        assertNull(paid.match("You have paid Rp500K to Promo Store."))
+        assertNull(paid.match("You have paid Rp 50rb to Promo Store."))
+        assertNull(paid.match("Extra prefix You have paid Rp 12.000 to RM MITRA QR."))
+        assertNull(paid.match("You have paid Rp 12.000 to RM MITRA QR. Extra suffix"))
+
+        // 3. Rejects timestamp as {merchant}
+        val atMerchant = SlotTemplateCompiler.compile("Paid {amount} at {merchant}!")
+        assertNull(atMerchant.match("Paid Rp 12.000 at 14:30!"))
+        assertEquals(mapOf("amount" to "12.000", "merchant" to "Indomaret"), atMerchant.match("Paid Rp 12.000 at Indomaret!"))
+
+        // 4. Fail-fast validation on unknown slot, unknown fragment, and duplicate value slot
+        var failed = false
+        try {
+            SlotTemplateCompiler.compile("Paid {unknown} to {merchant}.")
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue("Expected IllegalArgumentException for unknown slot", failed)
+
+        failed = false
+        try {
+            SlotTemplateCompiler.compile("Paid {amount} to {merchant}.{missing?}")
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue("Expected IllegalArgumentException for unknown fragment", failed)
+
+        failed = false
+        try {
+            SlotTemplateCompiler.compile("Moved {amount} and {amount}.")
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue("Expected IllegalArgumentException for duplicate slot", failed)
     }
 }

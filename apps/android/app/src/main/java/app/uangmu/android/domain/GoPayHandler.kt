@@ -11,13 +11,14 @@ object GoPayHandler : SpendHandler {
     override val role: HandlerRole = HandlerRole.PRIMARY_ACCOUNT
     override val partnerRailAliases: Set<String> = setOf("gopay", "go-pay", "gojek")
     override val androidPackageNames: List<String> = listOf("com.gojek.gopay")
-    override val archetypes: List<HandlerArchetypeSpec> = listOf(
-        HandlerArchetypeSpec(
+
+    private val notificationArchetypes: List<NotificationArchetype> = listOf(
+        NotificationArchetype(
             id = "gopay.notif.paid_at_id",
-            channel = InputChannel.ANDROID_NOTIFICATION,
             outcome = "expense",
             title = "Pembayaran GoPay (ID)",
             description = "Notifikasi pembayaran GoPay dalam bahasa Indonesia. Akhiran \"- gopay\" dibersihkan agar nama merchant tetap akurat dan tidak salah diklasifikasikan sebagai transfer.",
+            templates = listOf("Hore, kamu berhasil membayar {amount} di {merchant}!"),
             templateExample = "Hore, kamu berhasil membayar Rp42.200 di Indomaret - gopay!",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
@@ -25,13 +26,43 @@ object GoPayHandler : SpendHandler {
                 "paymentRail" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
             )
-        ),
-        HandlerArchetypeSpec(
+        ) { ctx, slots ->
+            val matchAmount = ctx.slotAmount(slots)
+            val merchant = SpendHandlerSupport.cleanMerchant(
+                raw = slots["merchant"].orEmpty(),
+                stripGoPaySuffix = true
+            )
+            if (merchant.isBlank()) return@NotificationArchetype null
+            val kind = if (SpendHandlerSupport.isEwalletOrPocket(merchant)) {
+                TransactionKind.TRANSFER
+            } else {
+                TransactionKind.EXPENSE
+            }
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.OUT,
+                kind = kind,
+                merchant = merchant,
+                occurredAt = ctx.notif.postedAt,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "gopay.notif.paid_at_id",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, FieldPriority.NOTIF_FACT)),
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                )
+            )
+        },
+        NotificationArchetype(
             id = "gopay.notif.topup_id",
-            channel = InputChannel.ANDROID_NOTIFICATION,
             outcome = "transfer",
             title = "Top up GoPay (ID)",
             description = "Notifikasi top up saldo GoPay dalam bahasa Indonesia. Dicatat sebagai TRANSFER dan tidak dihitung sebagai pengeluaran.",
+            templates = listOf("Top up {amount} via {source} udah masuk."),
             templateExample = "Top up Rp92.000 via BNI udah masuk.",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
@@ -39,13 +70,36 @@ object GoPayHandler : SpendHandler {
                 "paymentRail" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
             )
-        ),
-        HandlerArchetypeSpec(
+        ) { ctx, slots ->
+            val matchAmount = ctx.slotAmount(slots)
+            val source = SpendHandlerSupport.cleanMerchant(slots["source"].orEmpty())
+            if (source.isBlank()) return@NotificationArchetype null
+            val merchant = "Top up via $source"
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.IN,
+                kind = TransactionKind.TRANSFER,
+                merchant = merchant,
+                occurredAt = ctx.notif.postedAt,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "gopay.notif.topup_id",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                )
+            )
+        },
+        NotificationArchetype(
             id = "gopay.notif.incoming_id",
-            channel = InputChannel.ANDROID_NOTIFICATION,
             outcome = "income",
             title = "Uang masuk GoPay (ID)",
             description = "Notifikasi penerimaan dana atau transfer masuk ke GoPay dalam bahasa Indonesia.",
+            templates = listOf("Anda telah menerima {source} sebanyak {amount}."),
             templateExample = "Anda telah menerima Tabungan by Jago sebanyak Rp92.000.",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
@@ -53,181 +107,36 @@ object GoPayHandler : SpendHandler {
                 "paymentRail" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
             )
-        )
-    )
-
-    private val EWALLET_OR_POCKET_PATTERN = Regex(
-        """\b(?:gopay|go-pay|ovo|dana|shopeepay|shopee\s*pay|linkaja|isaku|top\s*up|top-up|isi\s+saldo|pocket|kantong|tabungan)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val GENERIC_PLATFORM_PATTERN = Regex(
-        """^(?:gojek|go-jek|grab|tokopedia|shopee|blibli|lazada|bukalapak|traveloka|tiket\.?com)$""",
-        RegexOption.IGNORE_CASE
-    )
-
-    private const val AMT = """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))"""
-
-    // 100% anchored notification templates (^...$) — observed formats only
-    private val NOTIF_PAID_AT_ID = Regex(
-        """^Hore,\s+kamu\s+berhasil\s+membayar\s+$AMT\s+di\s+(?!\d{1,2}[:.]\d{2}\b)([^!\n]+?)[.!]*$""",
-        RegexOption.IGNORE_CASE
-    )
-    private val NOTIF_TOPUP_ID = Regex(
-        """^Top\s+up\s+$AMT\s+via\s+([^.!?\n]+?)\s+udah\s+masuk\.?$""",
-        RegexOption.IGNORE_CASE
-    )
-    private val NOTIF_INCOMING_ID = Regex(
-        """^Anda\s+telah\s+menerima\s+([^.!?\n]+?)\s+sebanyak\s+$AMT\.?$""",
-        RegexOption.IGNORE_CASE
-    )
-
-    private fun cleanMerchant(raw: String): String =
-        raw
-            .replace(Regex("""\s*[-–—]\s*go-?pay\s*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+(?:pukul|at|on|pada)\s+\d{1,2}[:.]\d{2}.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""[.!\s]+$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-    private fun merchantPriority(merchant: String, basePriority: Int): Int =
-        if (GENERIC_PLATFORM_PATTERN.matches(merchant.trim())) {
-            FieldPriority.PLATFORM_GENERIC
-        } else {
-            basePriority
+        ) { ctx, slots ->
+            val source = SpendHandlerSupport.cleanMerchant(slots["source"].orEmpty())
+            val matchAmount = ctx.slotAmount(slots)
+            if (source.isBlank()) return@NotificationArchetype null
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.IN,
+                kind = TransactionKind.INCOME,
+                merchant = source,
+                occurredAt = ctx.notif.postedAt,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "gopay.notif.incoming_id",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(source, FieldPriority.NOTIF_FACT),
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                )
+            )
         }
+    )
 
-    private fun escapeJson(value: String): String =
-        value
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
-
-    private fun buildPayload(notif: RawNotificationInput): String = buildString {
-        append("{\n")
-        append("  \"packageName\": \"").append(escapeJson(notif.packageName)).append("\",\n")
-        append("  \"title\": \"").append(escapeJson(notif.title)).append("\",\n")
-        append("  \"text\": \"").append(escapeJson(notif.text)).append("\",\n")
-        append("  \"bigText\": ").append(notif.bigText?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
-        append("  \"postedAt\": \"").append(escapeJson(notif.postedAt)).append("\"\n")
-        append("}")
-    }
+    override val archetypes: List<HandlerArchetypeSpec> = notificationArchetypes.map { it.toSpec() }
 
     override fun matchesNotification(notif: RawNotificationInput): Boolean =
         androidPackageNames.contains(notif.packageName.trim())
 
-    override fun parseNotification(notif: RawNotificationInput): HandlerParseResult {
-        val title = notif.title.trim()
-        val body = (notif.bigText?.takeIf { it.isNotBlank() } ?: notif.text)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val combined = "$title\n$body".trim()
-        val rawPayload = buildPayload(notif)
-        val rawSummary = if (body.isNotEmpty()) "$title — $body".take(140) else title.take(140)
-
-        if (combined.isEmpty()) {
-            return HandlerParseResult.Unparsed("Notifikasi kosong")
-        }
-
-        val amount = IdrAndWib.extractExactIdrAmount(combined)
-        if (amount == null || amount <= 0L) {
-            return HandlerParseResult.Unparsed("Tidak ada nominal rupiah pada notifikasi GoPay")
-        }
-
-        // 1. Direct payment (ID — observed)
-        val paidMatch = NOTIF_PAID_AT_ID.matchEntire(body)
-        if (paidMatch != null) {
-            val matchAmount = IdrAndWib.parseIdrAmountString(paidMatch.groupValues[1]) ?: amount
-            val merchant = cleanMerchant(paidMatch.groupValues[2])
-            if (merchant.isNotBlank()) {
-                val kind = if (EWALLET_OR_POCKET_PATTERN.containsMatchIn(merchant)) {
-                    TransactionKind.TRANSFER
-                } else {
-                    TransactionKind.EXPENSE
-                }
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.OUT,
-                        kind = kind,
-                        merchant = merchant,
-                        occurredAt = notif.postedAt,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "gopay.notif.paid_at_id",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(merchant, merchantPriority(merchant, FieldPriority.NOTIF_FACT)),
-                            paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
-                        )
-                    )
-                )
-            }
-        }
-
-        // 2. Top-up (ID — observed)
-        val topupMatch = NOTIF_TOPUP_ID.matchEntire(body)
-        if (topupMatch != null) {
-            val matchAmount = IdrAndWib.parseIdrAmountString(topupMatch.groupValues[1]) ?: amount
-            val source = cleanMerchant(topupMatch.groupValues[2])
-            if (source.isNotBlank()) {
-                val merchant = "Top up via $source"
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.IN,
-                        kind = TransactionKind.TRANSFER,
-                        merchant = merchant,
-                        occurredAt = notif.postedAt,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "gopay.notif.topup_id",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
-                            paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
-                        )
-                    )
-                )
-            }
-        }
-
-        // 3. Incoming credit (ID — observed)
-        val incMatch = NOTIF_INCOMING_ID.matchEntire(body)
-        if (incMatch != null) {
-            val source = cleanMerchant(incMatch.groupValues[1])
-            val matchAmount = IdrAndWib.parseIdrAmountString(incMatch.groupValues[2]) ?: amount
-            if (source.isNotBlank()) {
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.IN,
-                        kind = TransactionKind.INCOME,
-                        merchant = source,
-                        occurredAt = notif.postedAt,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "gopay.notif.incoming_id",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(source, FieldPriority.NOTIF_FACT),
-                            paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
-                        )
-                    )
-                )
-            }
-        }
-
-        return HandlerParseResult.Unparsed("Format notifikasi GoPay belum cocok dengan arketipe yang dikenali")
-    }
+    override fun parseNotification(notif: RawNotificationInput): HandlerParseResult =
+        NotificationArchetypeEngine.parse(id, name, notif, notificationArchetypes)
 }

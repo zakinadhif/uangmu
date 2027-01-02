@@ -120,8 +120,11 @@ object IdrAndWib {
         return bodyMarkers.any { bodyCombined.contains(it.lowercase(Locale.US)) }
     }
 
+    const val EXACT_RP_AMOUNT_REGEX_SOURCE =
+        """(?:Rp|IDR)\.?\s*(\d+(?:[.,]\d+)*)(?!(?:[0-9a-zA-Z]|[.,]\d|\s*(?:rb|ribu|jt|juta|k)\b))"""
+
     private val EXACT_RP_AMOUNT_PATTERN = Regex(
-        """(?:Rp|IDR)\.?\s*(\d+(?:[.,]\d+)*)(?!(?:[0-9a-zA-Z]|[.,]\d|\s*(?:rb|ribu|jt|juta|k)\b))""",
+        EXACT_RP_AMOUNT_REGEX_SOURCE,
         RegexOption.IGNORE_CASE
     )
 

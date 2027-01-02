@@ -18,49 +18,157 @@ object BankJagoHandler : SpendHandler {
         "com.jago.digitalBanking",
         "com.jago.digitalBanking.syariah"
     )
-    override val archetypes: List<HandlerArchetypeSpec> = listOf(
-        // Android Notifications (observed only)
-        HandlerArchetypeSpec(
-            id = "bank_jago.notif.paid_to_en",
-            channel = InputChannel.ANDROID_NOTIFICATION,
-            outcome = "expense",
-            title = "Pembayaran ke merchant (EN)",
-            description = "Notifikasi pembayaran atau transfer keluar langsung ke merchant/penerima dalam bahasa Inggris. Top-up e-wallet/kantong diklasifikasikan sebagai TRANSFER.",
-            templateExample = "You have paid Rp 12.000 to RM MITRA QR. / You've transferred Rp75.000 to John Doe.",
+
+    private val FRAGMENTS = mapOf(
+        "jago_help" to "Need help? Contact Tanya Jago at 1500 746."
+    )
+
+    private val INVALID_MERCHANT_PREFIX = Regex("^(?:your|kantong|pocket)\\b", RegexOption.IGNORE_CASE)
+    private val TOPUP_KEYWORD_PATTERN = Regex("""\b(?:top\s*up|top-up|isi\s+saldo)\b""", RegexOption.IGNORE_CASE)
+
+    private val notificationArchetypes: List<NotificationArchetype> = listOf(
+        NotificationArchetype(
+            id = "bank_jago.notif.pocket_out_en",
+            outcome = "transfer",
+            title = "Keluar dari kantong (EN)",
+            description = "Notifikasi perpindahan saldo keluar dari satu Kantong Jago dalam bahasa Inggris. Dicatat sebagai TRANSFER.",
+            templates = listOf(
+                "You've moved {amount} out of your {pocket} Pocket.{jago_help?}",
+                "You have moved {amount} out of your {pocket} Pocket.{jago_help?}"
+            ),
+            templateExample = "You've moved Rp104.000 out of your GoPay Tabungan Pocket.",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
-                "what" to FieldPriority.NOTIF_FACT,
+                "sourcePocket" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            ),
+            fragments = FRAGMENTS
+        ) { ctx, slots ->
+            val matchAmount = ctx.slotAmount(slots)
+            val pocketName = SpendHandlerSupport.cleanPocketName(slots["pocket"].orEmpty())
+            if (pocketName.isBlank()) return@NotificationArchetype null
+            val merchant = "Dari $pocketName"
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.OUT,
+                kind = TransactionKind.TRANSFER,
+                merchant = merchant,
+                occurredAt = ctx.notif.postedAt,
+                sourcePocket = pocketName,
+                destinationPocket = null,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "bank_jago.notif.pocket_out_en",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
+                    sourcePocket = FieldClaim(pocketName, FieldPriority.NOTIF_FACT)
+                )
             )
-        ),
-        HandlerArchetypeSpec(
+        },
+        NotificationArchetype(
             id = "bank_jago.notif.via_partner_en",
-            channel = InputChannel.ANDROID_NOTIFICATION,
             outcome = "expense",
             title = "Transaksi via partner terhubung (EN)",
             description = "Transaksi menggunakan kantong Bank Jago lewat kanal partner seperti GoPay. Nama partner disimpan sebagai paymentRail dan label awal berprioritas rendah agar bisa diperkaya oleh struk atau catatan manual.",
+            templates = listOf(
+                "You've made a transaction of {amount} via {partner}.{jago_help?}",
+                "You have made a transaction of {amount} via {partner}.{jago_help?}"
+            ),
             templateExample = "You've made a transaction of Rp33.300 via GoPay.",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
                 "paymentRail" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP,
                 "what" to FieldPriority.RAIL_FALLBACK
+            ),
+            fragments = FRAGMENTS
+        ) { ctx, slots ->
+            val matchAmount = ctx.slotAmount(slots)
+            val partner = SpendHandlerSupport.cleanMerchant(slots["partner"].orEmpty())
+            if (partner.isBlank() || INVALID_MERCHANT_PREFIX.containsMatchIn(partner)) {
+                return@NotificationArchetype null
+            }
+            val kind = if (
+                SpendHandlerSupport.isTopupOrPocket(partner) ||
+                TOPUP_KEYWORD_PATTERN.containsMatchIn(ctx.body)
+            ) {
+                TransactionKind.TRANSFER
+            } else {
+                TransactionKind.EXPENSE
+            }
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.OUT,
+                kind = kind,
+                merchant = partner,
+                occurredAt = ctx.notif.postedAt,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "bank_jago.notif.via_partner_en",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(partner, FieldPriority.RAIL_FALLBACK),
+                    paymentRail = FieldClaim(partner, FieldPriority.NOTIF_FACT)
+                )
             )
-        ),
-        HandlerArchetypeSpec(
-            id = "bank_jago.notif.pocket_out_en",
-            channel = InputChannel.ANDROID_NOTIFICATION,
-            outcome = "transfer",
-            title = "Keluar dari kantong (EN)",
-            description = "Notifikasi perpindahan saldo keluar dari satu Kantong Jago dalam bahasa Inggris. Dicatat sebagai TRANSFER.",
-            templateExample = "You've moved Rp104.000 out of your GoPay Tabungan Pocket.",
+        },
+        NotificationArchetype(
+            id = "bank_jago.notif.paid_to_en",
+            outcome = "expense",
+            title = "Pembayaran ke merchant (EN)",
+            description = "Notifikasi pembayaran atau transfer keluar langsung ke merchant/penerima dalam bahasa Inggris. Top-up e-wallet/kantong diklasifikasikan sebagai TRANSFER.",
+            templates = listOf(
+                "You have paid {amount} to {merchant}.{jago_help?}",
+                "You've paid {amount} to {merchant}.{jago_help?}",
+                "You've transferred {amount} to {merchant}.{jago_help?}",
+                "You have transferred {amount} to {merchant}.{jago_help?}"
+            ),
+            templateExample = "You have paid Rp 12.000 to RM MITRA QR. / You've transferred Rp75.000 to John Doe.",
             fieldPriorities = listOf(
                 "amount" to FieldPriority.BANK_NOTIF_AMOUNT,
-                "sourcePocket" to FieldPriority.NOTIF_FACT,
+                "what" to FieldPriority.NOTIF_FACT,
                 "occurredAt" to FieldPriority.NOTIF_TIMESTAMP
+            ),
+            fragments = FRAGMENTS
+        ) { ctx, slots ->
+            val matchAmount = ctx.slotAmount(slots)
+            val merchant = SpendHandlerSupport.cleanMerchant(slots["merchant"].orEmpty())
+            if (merchant.isBlank() || INVALID_MERCHANT_PREFIX.containsMatchIn(merchant)) {
+                return@NotificationArchetype null
+            }
+            val kind = if (SpendHandlerSupport.isEwalletOrPocket(merchant)) {
+                TransactionKind.TRANSFER
+            } else {
+                TransactionKind.EXPENSE
+            }
+            ParsedSignal(
+                handlerId = id,
+                channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                amount = matchAmount,
+                direction = TransactionDirection.OUT,
+                kind = kind,
+                merchant = merchant,
+                occurredAt = ctx.notif.postedAt,
+                rawSummary = ctx.rawSummary,
+                rawPayload = ctx.rawPayload,
+                archetypeId = "bank_jago.notif.paid_to_en",
+                claims = EvidenceClaims(
+                    amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
+                    occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, FieldPriority.NOTIF_FACT))
+                )
             )
-        ),
-        // Emails (observed only)
+        }
+    )
+
+    private val emailArchetypes: List<HandlerArchetypeSpec> = listOf(
         HandlerArchetypeSpec(
             id = "bank_jago.email.tx_summary",
             channel = InputChannel.EMAIL,
@@ -104,38 +212,14 @@ object BankJagoHandler : SpendHandler {
         )
     )
 
-    private val EWALLET_OR_POCKET_PATTERN = Regex(
-        """\b(?:gopay|go-pay|ovo|dana|shopeepay|shopee\s*pay|linkaja|isaku|top\s*up|top-up|isi\s+saldo|pocket|kantong|tabungan)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val TOPUP_OR_POCKET_PATTERN = Regex(
-        """\b(?:top\s*up|top-up|isi\s+saldo|pocket|kantong|tabungan)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val GENERIC_PLATFORM_PATTERN = Regex(
-        """^(?:gojek|go-jek|grab|tokopedia|shopee|blibli|lazada|bukalapak|traveloka|tiket\.?com)$""",
-        RegexOption.IGNORE_CASE
-    )
+    override val archetypes: List<HandlerArchetypeSpec> =
+        notificationArchetypes.map { it.toSpec() } + emailArchetypes
+
     private val NUMERIC_PAN_PATTERN = Regex("""^\d{10,}$""")
 
-    // Optional boilerplate prefix/suffix for 100% anchored Bank Jago templates
-    private const val HELP_EN = """(?:\s*Need help\?\s*Contact Tanya Jago at 1500\s*746\.?)?"""
+    // Optional boilerplate prefix for 100% anchored Bank Jago email templates
     private const val GREETING_PREFIX = """(?:(?:Assalamu['’]?alaikum|Hello|Hi|Halo|Dear|Yth\.?)\s+[^,]+,\s*)?"""
-    private const val AMT = """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))"""
-
-    // 100% anchored notification templates (^...$) — observed formats only
-    private val NOTIF_POCKET_OUT_EN = Regex(
-        """^You(?:'ve| have)\s+moved\s+$AMT\s+out\s+of\s+your\s+(.+?)\s+Pocket\.?$HELP_EN$""",
-        RegexOption.IGNORE_CASE
-    )
-    private val NOTIF_VIA_PARTNER_EN = Regex(
-        """^You(?:'ve| have)\s+made\s+a\s+transaction\s+of\s+$AMT\s+via\s+([^.!?\n]+?)\.?$HELP_EN$""",
-        RegexOption.IGNORE_CASE
-    )
-    private val NOTIF_PAID_TO_EN = Regex(
-        """^You(?:'ve| have)\s+(?:paid|transferred)\s+$AMT\s+to\s+(.+?)\.?$HELP_EN$""",
-        RegexOption.IGNORE_CASE
-    )
+    private const val AMT = IdrAndWib.EXACT_RP_AMOUNT_REGEX_SOURCE
 
     // Email patterns — observed formats only
     private val GREETING_NAME_PATTERN = Regex(
@@ -172,55 +256,16 @@ object BankJagoHandler : SpendHandler {
     )
     private val SUCCESS_STATUSES = setOf("successful", "success")
 
-    private fun cleanMerchant(raw: String): String =
-        raw
-            .replace(Regex("""\s+(?:dari|from|via|melalui)\s+(?:kantong|pocket).*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+(?:pukul|at|on|pada)\s+\d{1,2}[:.]\d{2}.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s*\.\s*$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-    private fun cleanPocketName(raw: String): String =
-        cleanMerchant(raw)
-            .replace(Regex("""^Kantong\s+""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+Pocket$""", RegexOption.IGNORE_CASE), "")
-            .trim()
-
-    private fun merchantPriority(merchant: String, basePriority: Int): Int =
-        if (GENERIC_PLATFORM_PATTERN.matches(merchant.trim())) {
-            FieldPriority.PLATFORM_GENERIC
-        } else {
-            basePriority
-        }
-
-    private fun escapeJson(value: String): String =
-        value
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
-
-    private fun buildPayload(notif: RawNotificationInput): String = buildString {
-        append("{\n")
-        append("  \"packageName\": \"").append(escapeJson(notif.packageName)).append("\",\n")
-        append("  \"title\": \"").append(escapeJson(notif.title)).append("\",\n")
-        append("  \"text\": \"").append(escapeJson(notif.text)).append("\",\n")
-        append("  \"bigText\": ").append(notif.bigText?.let { "\"${escapeJson(it)}\"" } ?: "null").append(",\n")
-        append("  \"postedAt\": \"").append(escapeJson(notif.postedAt)).append("\"\n")
-        append("}")
-    }
-
     private fun buildEmailRawPayload(email: RawEmailInput): String {
         val body = (email.textBody?.takeIf { it.isNotBlank() } ?: IdrAndWib.stripHtmlTags(email.htmlBody.orEmpty()))
             .take(1800)
         val date = email.emailDate ?: email.receivedAt
         return buildString {
             append("{\n")
-            append("  \"from\": \"").append(escapeJson(email.fromAddress)).append("\",\n")
-            append("  \"subject\": \"").append(escapeJson(email.subject.orEmpty())).append("\",\n")
-            append("  \"date\": \"").append(escapeJson(date)).append("\",\n")
-            append("  \"snippet\": \"").append(escapeJson(body)).append("\"\n")
+            append("  \"from\": \"").append(SpendHandlerSupport.escapeJson(email.fromAddress)).append("\",\n")
+            append("  \"subject\": \"").append(SpendHandlerSupport.escapeJson(email.subject.orEmpty())).append("\",\n")
+            append("  \"date\": \"").append(SpendHandlerSupport.escapeJson(date)).append("\",\n")
+            append("  \"snippet\": \"").append(SpendHandlerSupport.escapeJson(body)).append("\"\n")
             append("}")
         }
     }
@@ -340,8 +385,7 @@ object BankJagoHandler : SpendHandler {
 
             val merchantNorm = IdrAndWib.normalizePersonName(merchant)
             val isSelfRecipient = holderNorm.length >= 3 && merchantNorm == holderNorm
-            val isEwalletOrPocketTopup = EWALLET_OR_POCKET_PATTERN.containsMatchIn(merchant)
-            val kind = if (isSelfRecipient || isEwalletOrPocketTopup) {
+            val kind = if (isSelfRecipient || SpendHandlerSupport.isEwalletOrPocket(merchant)) {
                 TransactionKind.TRANSFER
             } else {
                 TransactionKind.EXPENSE
@@ -354,7 +398,7 @@ object BankJagoHandler : SpendHandler {
             val claims = EvidenceClaims(
                 amount = FieldClaim(amount, p),
                 occurredAt = FieldClaim(occurredAt, p),
-                what = FieldClaim(merchant, merchantPriority(merchant, p)),
+                what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, p)),
                 sourcePocket = fromPocket?.let { FieldClaim(it, p) },
                 externalTxId = externalTxId?.let { FieldClaim(it, p) },
                 merchantPan = merchantPan?.let { FieldClaim(it, p) },
@@ -470,126 +514,6 @@ object BankJagoHandler : SpendHandler {
     override fun matchesNotification(notif: RawNotificationInput): Boolean =
         androidPackageNames.contains(notif.packageName.trim())
 
-    override fun parseNotification(notif: RawNotificationInput): HandlerParseResult {
-        val title = notif.title.trim()
-        val body = (notif.bigText?.takeIf { it.isNotBlank() } ?: notif.text)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val combined = "$title\n$body".trim()
-        val rawPayload = buildPayload(notif)
-        val rawSummary = if (body.isNotEmpty()) "$title — $body".take(140) else title.take(140)
-
-        if (combined.isEmpty()) {
-            return HandlerParseResult.Unparsed("Notifikasi kosong")
-        }
-
-        val amount = IdrAndWib.extractExactIdrAmount(combined)
-        if (amount == null || amount <= 0L) {
-            return HandlerParseResult.Unparsed("Tidak ada nominal rupiah pada notifikasi Bank Jago")
-        }
-
-        // 1. Pocket outflow (EN — observed)
-        val pocketOutMatch = NOTIF_POCKET_OUT_EN.matchEntire(body)
-        if (pocketOutMatch != null) {
-            val matchAmount = IdrAndWib.parseIdrAmountString(pocketOutMatch.groupValues[1]) ?: amount
-            val pocketName = cleanPocketName(pocketOutMatch.groupValues[2])
-            if (pocketName.isNotBlank()) {
-                val merchant = "Dari $pocketName"
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.OUT,
-                        kind = TransactionKind.TRANSFER,
-                        merchant = merchant,
-                        occurredAt = notif.postedAt,
-                        sourcePocket = pocketName,
-                        destinationPocket = null,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "bank_jago.notif.pocket_out_en",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
-                            sourcePocket = FieldClaim(pocketName, FieldPriority.NOTIF_FACT)
-                        )
-                    )
-                )
-            }
-        }
-
-        // 2. Partner-channel transaction ("via <Partner>", e.g. linked GoPay purchase — observed)
-        val viaMatch = NOTIF_VIA_PARTNER_EN.matchEntire(body)
-        if (viaMatch != null) {
-            val matchAmount = IdrAndWib.parseIdrAmountString(viaMatch.groupValues[1]) ?: amount
-            val partner = cleanMerchant(viaMatch.groupValues[2])
-            if (partner.isNotBlank() && !Regex("^(?:your|kantong|pocket)\\b", RegexOption.IGNORE_CASE).containsMatchIn(partner)) {
-                val kind = if (
-                    TOPUP_OR_POCKET_PATTERN.containsMatchIn(partner) ||
-                    Regex("""\b(?:top\s*up|top-up|isi\s+saldo)\b""", RegexOption.IGNORE_CASE).containsMatchIn(body)
-                ) {
-                    TransactionKind.TRANSFER
-                } else {
-                    TransactionKind.EXPENSE
-                }
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.OUT,
-                        kind = kind,
-                        merchant = partner,
-                        occurredAt = notif.postedAt,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "bank_jago.notif.via_partner_en",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(partner, FieldPriority.RAIL_FALLBACK),
-                            paymentRail = FieldClaim(partner, FieldPriority.NOTIF_FACT)
-                        )
-                    )
-                )
-            }
-        }
-
-        // 3. Outgoing paid-to / transferred-to (EN — observed)
-        val paidMatch = NOTIF_PAID_TO_EN.matchEntire(body)
-        if (paidMatch != null) {
-            val matchAmount = IdrAndWib.parseIdrAmountString(paidMatch.groupValues[1]) ?: amount
-            val merchant = cleanMerchant(paidMatch.groupValues[2])
-            if (merchant.isNotBlank() && !Regex("^(?:your|kantong|pocket)\\b", RegexOption.IGNORE_CASE).containsMatchIn(merchant)) {
-                val kind = if (EWALLET_OR_POCKET_PATTERN.containsMatchIn(merchant)) {
-                    TransactionKind.TRANSFER
-                } else {
-                    TransactionKind.EXPENSE
-                }
-                return HandlerParseResult.Parsed(
-                    ParsedSignal(
-                        handlerId = id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        amount = matchAmount,
-                        direction = TransactionDirection.OUT,
-                        kind = kind,
-                        merchant = merchant,
-                        occurredAt = notif.postedAt,
-                        rawSummary = rawSummary,
-                        rawPayload = rawPayload,
-                        archetypeId = "bank_jago.notif.paid_to_en",
-                        claims = EvidenceClaims(
-                            amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
-                            occurredAt = FieldClaim(notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                            what = FieldClaim(merchant, merchantPriority(merchant, FieldPriority.NOTIF_FACT))
-                        )
-                    )
-                )
-            }
-        }
-
-        return HandlerParseResult.Unparsed("Format notifikasi Bank Jago belum cocok dengan arketipe yang dikenali")
-    }
+    override fun parseNotification(notif: RawNotificationInput): HandlerParseResult =
+        NotificationArchetypeEngine.parse(id, name, notif, notificationArchetypes)
 }
