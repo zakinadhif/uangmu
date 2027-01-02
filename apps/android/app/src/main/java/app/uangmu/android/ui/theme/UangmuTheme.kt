@@ -33,7 +33,7 @@ fun getHealthAccent(state: RunwayHealthState): HealthAccent = when (state) {
     RunwayHealthState.HEALTHY -> HealthAccent(UangmuColors.Healthy, UangmuColors.HealthyBg, "Sesuai target")
     RunwayHealthState.SMOOTHING -> HealthAccent(UangmuColors.Smoothing, UangmuColors.SmoothingBg, "Menyesuaikan")
     RunwayHealthState.EATING_SAVINGS -> HealthAccent(UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg, "Dana menipis")
-    RunwayHealthState.TARGET_REACHED -> HealthAccent(UangmuColors.Payday, UangmuColors.PaydayBg, "Periode selesai")
+    RunwayHealthState.TARGET_REACHED -> HealthAccent(UangmuColors.Payday, UangmuColors.PaydayBg, "Target tercapai")
 }
 
 private val LightColors = lightColorScheme(

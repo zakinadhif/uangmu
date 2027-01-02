@@ -135,7 +135,7 @@ fun ManualEntrySheet(
                     FilterChip(
                         selected = incomeDisposition == IncomeDisposition.CYCLE_TOPUP,
                         onClick = { incomeDisposition = IncomeDisposition.CYCLE_TOPUP },
-                        label = { Text("Tambah dana siklus") },
+                        label = { Text("Tambah dana") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = UangmuColors.SurfaceHigh,
                             selectedLabelColor = UangmuColors.Ink

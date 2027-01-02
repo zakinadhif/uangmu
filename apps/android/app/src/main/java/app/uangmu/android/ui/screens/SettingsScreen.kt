@@ -54,12 +54,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.uangmu.android.data.PairedInboxState
-import app.uangmu.android.domain.CycleConfig
+import app.uangmu.android.domain.BalanceCheckpoint
 import app.uangmu.android.domain.GmailForwardingHelper
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.InputChannel
+import app.uangmu.android.domain.LedgerConfig
+import app.uangmu.android.domain.PaceSetting
 import app.uangmu.android.domain.RunwayEngine
+import app.uangmu.android.domain.RunwaySnapshot
 import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.ui.theme.UangmuColors
 import java.io.File
@@ -68,11 +71,15 @@ import kotlin.math.roundToLong
 
 private val CHIP_BG_HEALTHY = Color(0xFFE8F8F0)
 private val CHIP_BG_WARNING = Color(0xFFFFF3E6)
+private val HORIZON_PRESETS = listOf(7, 14, 21, 30)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    cycle: CycleConfig,
+    ledger: LedgerConfig,
+    currentPace: PaceSetting,
+    snapshot: RunwaySnapshot,
+    latestCheckpoint: BalanceCheckpoint?,
     handlers: List<SpendHandler>,
     enabledHandlers: Map<String, Boolean>,
     realityCheckEnabled: Boolean,
@@ -84,9 +91,9 @@ fun SettingsScreen(
     syncing: Boolean,
     onBack: () -> Unit,
     onOpenSignalLogs: () -> Unit,
+    onOpenReconcileBalance: () -> Unit,
     onOpenHandlerDetail: (handlerId: String) -> Unit = {},
-    onSaveCycle: (totalFunds: Long, dailyTarget: Long, savingsTarget: Long, targetDateKey: String) -> Unit,
-    onStartFreshCycle: () -> Unit,
+    onSavePace: (dailyTarget: Long, targetDateKey: String?, protectedReserve: Long) -> Unit,
     onToggleHandler: (handlerId: String, enabled: Boolean) -> Unit,
     onToggleRealityCheck: (Boolean) -> Unit,
     onToggleDailySummaryAutoPopup: (Boolean) -> Unit,
@@ -100,23 +107,35 @@ fun SettingsScreen(
     onSyncEmails: () -> Unit
 ) {
     val context = LocalContext.current
-    var totalFundsDigits by remember(cycle.id) { mutableStateOf(cycle.totalFunds.toString()) }
-    var dailyTargetDigits by remember(cycle.id) { mutableStateOf(cycle.dailyTarget.toString()) }
-    var targetDateKey by remember(cycle.id) { mutableStateOf(cycle.targetDateKey) }
+    val todayKey = snapshot.todayDateKey
+    var dailyTargetDigits by remember(currentPace.id) { mutableStateOf(currentPace.dailyTarget.toString()) }
+    var useTargetDate by remember(currentPace.id) { mutableStateOf(currentPace.targetDateKey != null) }
+    var targetDateKey by remember(currentPace.id) {
+        mutableStateOf(currentPace.targetDateKey ?: IdrAndWib.addWibDays(todayKey, 30))
+    }
+    var reserveDigits by remember(currentPace.id) {
+        mutableStateOf(if (currentPace.protectedReserve > 0L) currentPace.protectedReserve.toString() else "")
+    }
     var workerUrl by remember(pairedInbox.workerBaseUrl) { mutableStateOf(pairedInbox.workerBaseUrl) }
     var showUnpairConfirm by remember { mutableStateOf(false) }
 
-    val draftTotal = totalFundsDigits.toLongOrNull() ?: 0L
     val draftDaily = dailyTargetDigits.toLongOrNull() ?: 0L
+    val draftReserve = reserveDigits.toLongOrNull() ?: 0L
     val draftDateValid = targetDateKey.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
-    val draftDays = if (draftDateValid) {
-        max(1, IdrAndWib.diffWibDays(cycle.startDateKey, targetDateKey.trim()))
-    } else {
-        max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
-    }
-    val draftSavings = RunwayEngine.computeDerivedSavingsTarget(draftTotal, draftDaily, draftDays)
-    val draftMaxDaily = if (draftTotal > 0L) (draftTotal.toDouble() / draftDays.toDouble()).roundToLong() else 0L
-    val draftOverBudget = draftTotal > 0L && draftDaily * draftDays > draftTotal
+    val draftDays = if (draftDateValid) max(1, IdrAndWib.diffWibDays(todayKey, targetDateKey.trim())) else 30
+    val draftBuffer = RunwayEngine.computeHorizonBuffer(
+        totalFunds = snapshot.ownedLiquidFunds,
+        dailyTarget = draftDaily,
+        totalDays = draftDays,
+        protectedReserve = draftReserve
+    )
+    val draftRunwayDays = if (draftDaily > 0L) {
+        (max(0L, snapshot.ownedLiquidFunds - draftReserve) / draftDaily).toInt()
+    } else 0
+    val draftMaxDaily = if (snapshot.ownedLiquidFunds > draftReserve) {
+        ((snapshot.ownedLiquidFunds - draftReserve).toDouble() / draftDays.toDouble()).roundToLong()
+    } else 0L
+    val draftOverBudget = useTargetDate && draftDaily * draftDays > max(0L, snapshot.ownedLiquidFunds - draftReserve)
 
     val activeChannels = remember(notificationAccessEnabled, pairedInbox.isRelayActive) {
         buildSet {
@@ -187,21 +206,60 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            SectionLabel("PERIODE & TARGET HARIAN")
+            SectionLabel("SALDO UANG CAIR")
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
                 border = BorderStroke(1.dp, UangmuColors.Border)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    OutlinedTextField(
-                        value = totalFundsDigits,
-                        onValueChange = { totalFundsDigits = it.filter(Char::isDigit) },
-                        label = { Text("Total Dana Periode (Rp)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "Uang tercatat saat ini",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = UangmuColors.InkSubtle
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = IdrAndWib.formatIdr(snapshot.ownedLiquidFunds),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.6).sp,
+                        color = if (snapshot.ownedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Saldo awal ${IdrAndWib.formatIdr(ledger.initialLiquidFunds)} · ${IdrAndWib.formatWibDateLabel(ledger.initializedDateKey, todayKey)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UangmuColors.InkMuted
+                    )
+                    if (latestCheckpoint != null) {
+                        Spacer(Modifier.height(4.dp))
+                        val deltaTxt = if (latestCheckpoint.delta == 0L) "cocok" else IdrAndWib.formatIdr(latestCheckpoint.delta, signed = true)
+                        Text(
+                            text = "Terakhir dicocokkan: ${IdrAndWib.formatWibDateLabel(latestCheckpoint.reconciledDateKey, todayKey)} ($deltaTxt)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UangmuColors.InkSubtle
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = onOpenReconcileBalance,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = UangmuColors.Ink,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cocokkan saldo", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+            SectionLabel("TARGET HARIAN & JANGKA WAKTU")
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, UangmuColors.Border)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     OutlinedTextField(
                         value = dailyTargetDigits,
                         onValueChange = { dailyTargetDigits = it.filter(Char::isDigit) },
@@ -211,19 +269,58 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Atur tanggal target",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Switch(checked = useTargetDate, onCheckedChange = { useTargetDate = it })
+                    }
+                    if (useTargetDate) {
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HORIZON_PRESETS.forEach { d ->
+                                val selected = draftDateValid && IdrAndWib.diffWibDays(todayKey, targetDateKey.trim()) == d
+                                androidx.compose.material3.FilterChip(
+                                    selected = selected,
+                                    onClick = { targetDateKey = IdrAndWib.addWibDays(todayKey, d) },
+                                    label = { Text("$d hari") },
+                                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = UangmuColors.Ink,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = targetDateKey,
+                            onValueChange = { targetDateKey = it },
+                            label = { Text("Tanggal Target (YYYY-MM-DD WIB)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = targetDateKey,
-                        onValueChange = { targetDateKey = it },
-                        label = { Text("Tanggal Target (YYYY-MM-DD WIB)") },
+                        value = reserveDigits,
+                        onValueChange = { reserveDigits = it.filter(Char::isDigit) },
+                        label = { Text("Dana Cadangan Terkunci (Rp, opsional)") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = if (draftOverBudget) {
-                            "Melebihi dana · batas bertahan: ${IdrAndWib.formatIdr(draftMaxDaily)}/hari ($draftDays hari)"
-                        } else {
-                            "Estimasi tabungan cadangan: ${IdrAndWib.formatIdr(draftSavings)} ($draftDays hari)"
+                        text = when {
+                            !useTargetDate -> "Estimasi daya bertahan: ~$draftRunwayDays hari. Riwayat hari lalu tidak berubah."
+                            draftOverBudget -> "Melebihi dana tersedia · batas bertahan: ${IdrAndWib.formatIdr(draftMaxDaily)}/hari ($draftDays hari)"
+                            else -> "Buffer di atas target: ${IdrAndWib.formatIdr(draftBuffer)} ($draftDays hari). Riwayat hari lalu tidak berubah."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -232,11 +329,15 @@ fun SettingsScreen(
                     Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = {
-                            if (draftTotal > 0L && draftDaily > 0L && draftDateValid) {
-                                onSaveCycle(draftTotal, draftDaily, draftSavings, targetDateKey.trim())
-                                Toast.makeText(context, "Pengaturan periode diperbarui", Toast.LENGTH_SHORT).show()
+                            if (draftDaily > 0L && (!useTargetDate || draftDateValid)) {
+                                onSavePace(
+                                    draftDaily,
+                                    if (useTargetDate) targetDateKey.trim() else null,
+                                    draftReserve
+                                )
+                                Toast.makeText(context, "Target harian diperbarui", Toast.LENGTH_SHORT).show()
                             } else {
-                                Toast.makeText(context, "Periksa nominal dana, target harian, dan format YYYY-MM-DD", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Periksa target harian dan format YYYY-MM-DD", Toast.LENGTH_SHORT).show()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -245,14 +346,7 @@ fun SettingsScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Simpan periode", fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onStartFreshCycle,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Mulai periode baru hari ini")
+                        Text("Simpan target", fontWeight = FontWeight.Bold)
                     }
                 }
             }

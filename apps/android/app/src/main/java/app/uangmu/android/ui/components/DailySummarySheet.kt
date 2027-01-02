@@ -49,7 +49,8 @@ fun DailySummarySheet(
     snapshot: RunwaySnapshot,
     dayEntries: List<UangmuEntry>,
     isAutoPopup: Boolean,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenReconcileBalance: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeExpenses = dayEntries
@@ -64,9 +65,14 @@ fun DailySummarySheet(
         .sumOf { it.amount }
 
     val (chipLabel, chipColor, chipBg) = when {
-        summary.futureAllowanceHit > 0L -> Triple("Lewat batas", UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg)
-        summary.absorbedBySavings > 0L -> Triple("Pakai tabungan", UangmuColors.Smoothing, UangmuColors.SmoothingBg)
-        summary.underspendRollover > 0L -> Triple("Hemat", UangmuColors.Healthy, UangmuColors.HealthyBg)
+        summary.isOpenRunwayMode && summary.overspendTotal > 0L ->
+            Triple("Lewat target", UangmuColors.Smoothing, UangmuColors.SmoothingBg)
+        summary.futureAllowanceHit > 0L ->
+            Triple("Lewat batas", UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg)
+        summary.absorbedBySavings > 0L ->
+            Triple("Pakai buffer", UangmuColors.Smoothing, UangmuColors.SmoothingBg)
+        summary.underspendRollover > 0L ->
+            Triple("Hemat", UangmuColors.Healthy, UangmuColors.HealthyBg)
         else -> Triple("Pas target", UangmuColors.InkMuted, UangmuColors.Surface)
     }
 
@@ -77,23 +83,25 @@ fun DailySummarySheet(
     } else 0f
 
     val impactText = when {
-        summary.underspendRollover > 0L && summary.daysAfterDay > 0 ->
-            "Kamu menghemat ${IdrAndWib.formatIdr(summary.underspendRollover)}. Sisa ini diteruskan ke ${summary.daysAfterDay} hari berikutnya (+${IdrAndWib.formatIdr(summary.dailyPaceDelta)}/hari)."
+        summary.isOpenRunwayMode && summary.underspendRollover > 0L ->
+            "Kamu menghemat ${IdrAndWib.formatIdr(summary.underspendRollover)}. Sisa uang tetap utuh dan memperpanjang daya bertahan menjadi ${summary.runwayDaysAfter} hari."
+        summary.isOpenRunwayMode && summary.overspendTotal > 0L ->
+            "Pengeluaran melewati target harian sebesar ${IdrAndWib.formatIdr(summary.overspendTotal)}. Daya bertahan setelah hari ini: ${summary.runwayDaysAfter} hari."
+        summary.isOpenRunwayMode ->
+            "Pengeluaran tepat sesuai target harian. Daya bertahan: ${summary.runwayDaysAfter} hari."
         summary.underspendRollover > 0L ->
-            "Kamu menghemat ${IdrAndWib.formatIdr(summary.underspendRollover)} di hari terakhir periode ini."
+            "Kamu menghemat ${IdrAndWib.formatIdr(summary.underspendRollover)}. Sisa ini menambah buffer untuk hari-hari berikutnya."
         summary.futureAllowanceHit > 0L && summary.daysAfterDay > 0 ->
             buildString {
                 if (summary.absorbedBySavings > 0L) {
-                    append("Kelebihan ${IdrAndWib.formatIdr(summary.overspendTotal)} menghabiskan sisa tabungan (${IdrAndWib.formatIdr(summary.absorbedBySavings)}) ")
+                    append("Kelebihan ${IdrAndWib.formatIdr(summary.overspendTotal)} menghabiskan buffer (${IdrAndWib.formatIdr(summary.absorbedBySavings)}) ")
                     append("dan menurunkan jatah ${summary.daysAfterDay} hari berikutnya sebesar -${IdrAndWib.formatIdr(-summary.dailyPaceDelta)}/hari.")
                 } else {
                     append("Kelebihan ${IdrAndWib.formatIdr(summary.futureAllowanceHit)} menurunkan jatah ${summary.daysAfterDay} hari berikutnya sebesar -${IdrAndWib.formatIdr(-summary.dailyPaceDelta)}/hari.")
                 }
             }
-        summary.futureAllowanceHit > 0L ->
-            "Pengeluaran melewati sisa dana sebesar ${IdrAndWib.formatIdr(summary.futureAllowanceHit)} di hari terakhir periode ini."
         summary.absorbedBySavings > 0L ->
-            "Kelebihan ${IdrAndWib.formatIdr(summary.absorbedBySavings)} diserap dari tabungan cadangan (sisa ${IdrAndWib.formatIdr(summary.savingsBufferAfter)}). Jatah hari berikutnya tetap terjaga."
+            "Kelebihan ${IdrAndWib.formatIdr(summary.absorbedBySavings)} diserap dari buffer (sisa ${IdrAndWib.formatIdr(summary.savingsBufferAfter)}). Jatah hari berikutnya tetap terjaga."
         else -> "Pengeluaran tepat sesuai jatah hari itu."
     }
 
@@ -202,16 +210,16 @@ fun DailySummarySheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Jatah hari berikutnya",
+                        text = if (summary.isOpenRunwayMode) "Daya bertahan setelahnya" else "Jatah hari berikutnya",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = UangmuColors.InkSubtle
                     )
                     Text(
-                        text = if (summary.daysAfterDay > 0) {
-                            "${IdrAndWib.formatIdr(summary.nextDayAllowance)}/hari"
+                        text = if (summary.isOpenRunwayMode) {
+                            "${summary.runwayDaysAfter} hari"
                         } else {
-                            "Periode selesai"
+                            "${IdrAndWib.formatIdr(summary.nextDayAllowance)}/hari"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
@@ -226,22 +234,26 @@ fun DailySummarySheet(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Sisa tabungan",
+                        text = if (summary.isOpenRunwayMode) "Uang tercatat" else "Buffer tersisa",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = UangmuColors.InkSubtle
                     )
                     Text(
-                        text = IdrAndWib.formatIdr(summary.savingsBufferAfter),
+                        text = IdrAndWib.formatIdr(
+                            if (summary.isOpenRunwayMode) summary.remainingFundsAfter else summary.savingsBufferAfter
+                        ),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = UangmuColors.Ink
                     )
-                    Text(
-                        text = "Sisa dana: ${IdrAndWib.formatIdr(summary.remainingFundsAfter)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = UangmuColors.InkSubtle
-                    )
+                    if (!summary.isOpenRunwayMode) {
+                        Text(
+                            text = "Uang tercatat: ${IdrAndWib.formatIdr(summary.remainingFundsAfter)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UangmuColors.InkSubtle
+                        )
+                    }
                 }
             }
 
@@ -327,6 +339,17 @@ fun DailySummarySheet(
                     .height(50.dp)
             ) {
                 Text("Tutup", fontWeight = FontWeight.Bold)
+            }
+            if (onOpenReconcileBalance != null) {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenReconcileBalance()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cocokkan saldo", color = UangmuColors.InkMuted, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

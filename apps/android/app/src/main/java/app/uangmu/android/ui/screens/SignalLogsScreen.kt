@@ -7,6 +7,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -134,6 +135,13 @@ fun SignalLogsScreen(
     val canClearCurrent = when (activeTab) {
         LogsTab.SIGNALS -> logs.isNotEmpty()
         LogsTab.DIAGNOSTICS -> diagnosticLogs.isNotEmpty()
+    }
+
+    fun copySignalSpecimen(log: HandlerSignalLog) {
+        val specimen = LogExporter.buildSingleSignalSpecimenJson(log)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Uangmu Signal Specimen", specimen))
+        Toast.makeText(context, "Spesimen sinyal disalin", Toast.LENGTH_SHORT).show()
     }
 
     fun copyDiagnosticsReport() {
@@ -318,6 +326,16 @@ fun SignalLogsScreen(
                         )
                     }
                 }
+                if (visibleLogs.isNotEmpty()) {
+                    item(key = "tap_copy_hint") {
+                        Text(
+                            text = "Ketuk sinyal untuk menyalin spesimen (JSON).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UangmuColors.InkSubtle,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                }
                 if (visibleLogs.isEmpty()) {
                     item(key = "empty_signals") {
                         Text(
@@ -341,6 +359,7 @@ fun SignalLogsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable { copySignalSpecimen(item) }
                                     .padding(vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically

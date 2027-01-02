@@ -26,13 +26,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.uangmu.android.data.IngestionRepository
+import app.uangmu.android.domain.BalanceReconciliation
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.ReceivableStatus
+import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SignalReparseOutcome
+import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.service.EmailSyncWorker
 import app.uangmu.android.service.ListenerHealthWorker
 import app.uangmu.android.service.NotificationListenerHealth
@@ -40,6 +43,7 @@ import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
 import app.uangmu.android.ui.components.ManualEntrySheet
 import app.uangmu.android.ui.components.ReceivablesSheet
+import app.uangmu.android.ui.components.ReconcileBalanceSheet
 import app.uangmu.android.ui.screens.HandlerDetailScreen
 import app.uangmu.android.ui.screens.HomeScreen
 import app.uangmu.android.ui.screens.OnboardingScreen
@@ -51,7 +55,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +86,7 @@ private fun UangmuApp() {
     var currentTodayKey by remember { mutableStateOf(IdrAndWib.getWibDateKey()) }
     var manualSheetOpen by remember { mutableStateOf(false) }
     var receivablesSheetOpen by remember { mutableStateOf(false) }
+    var reconcileSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf(false) }
     var pairError by remember { mutableStateOf<String?>(null) }
@@ -104,22 +108,27 @@ private fun UangmuApp() {
     }
 
     // Read reactive DB snapshot whenever background NotificationListenerService or UI mutates SQLite
-    val cycle = remember(dbVersion) { repo.db.getActiveCycle() }
-    val entries = remember(dbVersion, cycle?.id) {
-        if (cycle != null) repo.db.listCycleEntriesWithEvidences(cycle.id) else emptyList()
+    val ledgerConfig = remember(dbVersion) { repo.db.getLedgerConfig() }
+    val paceHistory = remember(dbVersion) { repo.db.listPaceHistory() }
+    val entries = remember(dbVersion, ledgerConfig != null) {
+        if (ledgerConfig != null) repo.db.listAllEntriesWithEvidences() else emptyList()
     }
-    val receivables = remember(dbVersion, cycle?.id) {
-        if (cycle != null) repo.db.listCycleReceivables(cycle.id) else emptyList()
+    val receivables = remember(dbVersion, ledgerConfig != null) {
+        if (ledgerConfig != null) repo.db.listAllReceivables() else emptyList()
     }
     val activeReceivables = remember(receivables) {
         receivables.filter { it.status == ReceivableStatus.ACTIVE }
     }
-    val payables = remember(dbVersion, cycle?.id) {
-        if (cycle != null) repo.db.listCyclePayables(cycle.id) else emptyList()
+    val payables = remember(dbVersion, ledgerConfig != null) {
+        if (ledgerConfig != null) repo.db.listAllPayables() else emptyList()
     }
     val activePayables = remember(payables) {
         payables.filter { it.status == PayableStatus.ACTIVE }
     }
+    val checkpoints = remember(dbVersion, ledgerConfig != null) {
+        if (ledgerConfig != null) repo.db.listBalanceCheckpoints(50) else emptyList()
+    }
+    val exclusions = remember(dbVersion) { repo.db.listReconciliationExclusions() }
     val settledSignalLogIds = remember(dbVersion) { repo.db.listSettledSignalLogIds() }
     val logs = remember(dbVersion) { repo.db.listSignalLogs(150) }
     val diagnosticLogs = remember(dbVersion) { repo.db.listDiagnosticLogs(150) }
@@ -263,7 +272,7 @@ private fun UangmuApp() {
         }
     }
 
-    if (cycle == null) {
+    if (ledgerConfig == null || paceHistory.isEmpty()) {
         OnboardingScreen(
             notificationAccessEnabled = notifAccessEnabled,
             emailRelayEnabled = pairedInbox.relayEnabled,
@@ -273,57 +282,54 @@ private fun UangmuApp() {
             onRequestNotificationAccess = ::openNotificationSettings,
             onToggleEmailRelay = ::toggleEmailRelay,
             onPairWorker = { pairInbox(null) },
-            onComplete = { totalFunds, dailyTarget, savingsTarget, targetDateKey ->
-                repo.db.createActiveCycle(
-                    id = UUID.randomUUID().toString(),
-                    startDateKey = currentTodayKey,
-                    targetDateKey = targetDateKey,
-                    totalFunds = totalFunds,
+            onComplete = { initialFunds, dailyTarget, targetDateKey, walletLabels ->
+                repo.db.initializeLedger(
+                    initialLiquidFunds = initialFunds,
                     dailyTarget = dailyTarget,
-                    savingsTarget = savingsTarget
+                    targetDateKey = targetDateKey,
+                    walletLabels = walletLabels,
+                    todayDateKey = currentTodayKey
                 )
                 UangmuRunwayWidget.refreshAll(context)
             }
         )
     } else {
-        val snapshot = remember(cycle, entries, payables, currentTodayKey) {
-            RunwayEngine.computeRunwaySnapshot(cycle, entries, currentTodayKey, payables)
+        val summaryDatesNeeded = remember(selectedSummaryDateKey) {
+            setOfNotNull(selectedSummaryDateKey)
+        }
+        val snapshot = remember(ledgerConfig, paceHistory, entries, payables, checkpoints, currentTodayKey, summaryDatesNeeded) {
+            RunwayEngine.computeRunwaySnapshot(
+                ledger = ledgerConfig,
+                paceHistory = paceHistory,
+                entries = entries,
+                todayDateKey = currentTodayKey,
+                payables = payables,
+                checkpoints = checkpoints,
+                summaryDateKeys = summaryDatesNeeded
+            )
+        }
+        val currentPace = remember(paceHistory, currentTodayKey) {
+            RunwayEngine.resolvePaceForDate(paceHistory, currentTodayKey)
+        }
+        val expectedBalance = remember(ledgerConfig, entries, payables, checkpoints) {
+            BalanceReconciliation.computeExpectedBalance(ledgerConfig, entries, payables, checkpoints)
+        }
+        val latestCheckpoint = checkpoints.firstOrNull()
+        val latestAdjustmentEntry = remember(latestCheckpoint, entries) {
+            latestCheckpoint?.adjustmentEntryId?.let { id -> entries.firstOrNull { it.id == id } }
         }
 
-        LaunchedEffect(cycle.id, currentTodayKey, dailySummaryAutoPopupEnabled, screen) {
+        LaunchedEffect(currentTodayKey, dailySummaryAutoPopupEnabled, screen, ledgerConfig.initializedDateKey) {
             if (screen == AppScreen.HOME && dailySummaryAutoPopupEnabled) {
                 if (repo.getLastDailySummarySeenDate() != currentTodayKey) {
-                    val candidateKey = if (currentTodayKey <= cycle.targetDateKey) {
-                        IdrAndWib.addWibDays(currentTodayKey, -1)
-                    } else {
-                        IdrAndWib.addWibDays(cycle.targetDateKey, -1)
-                    }
-                    if (candidateKey >= cycle.startDateKey && snapshot.dailySummaries[candidateKey] != null) {
+                    val candidateKey = IdrAndWib.addWibDays(currentTodayKey, -1)
+                    if (candidateKey >= ledgerConfig.initializedDateKey) {
                         selectedSummaryDateKey = candidateKey
                         summaryIsAutoPopup = true
                         repo.setLastDailySummarySeenDate(currentTodayKey)
                     }
                 }
             }
-        }
-
-        fun startFreshCycleFromCurrent() {
-            val prevDuration = max(1, IdrAndWib.diffWibDays(cycle.startDateKey, cycle.targetDateKey))
-            val nextTarget = IdrAndWib.addWibDays(currentTodayKey, prevDuration)
-            val derivedSavings = RunwayEngine.computeDerivedSavingsTarget(
-                totalFunds = cycle.totalFunds,
-                dailyTarget = cycle.dailyTarget,
-                totalDays = prevDuration
-            )
-            repo.db.createActiveCycle(
-                id = UUID.randomUUID().toString(),
-                startDateKey = currentTodayKey,
-                targetDateKey = nextTarget,
-                totalFunds = cycle.totalFunds,
-                dailyTarget = cycle.dailyTarget,
-                savingsTarget = derivedSavings
-            )
-            UangmuRunwayWidget.refreshAll(context)
         }
 
         when (screen) {
@@ -346,7 +352,15 @@ private fun UangmuApp() {
                     selectedSummaryDateKey = dateKey
                     summaryIsAutoPopup = false
                 },
-                onStartNewCycle = ::startFreshCycleFromCurrent,
+                onSwitchToOpenRunwayMode = {
+                    repo.db.appendPaceSetting(
+                        effectiveDateKey = currentTodayKey,
+                        dailyTarget = currentPace.dailyTarget,
+                        targetDateKey = null,
+                        protectedReserve = currentPace.protectedReserve
+                    )
+                    UangmuRunwayWidget.refreshAll(context)
+                },
                 activeReceivables = activeReceivables,
                 activeReceivablesTotal = activeReceivables.sumOf { it.remainingAmount },
                 activeReceivablesCount = activeReceivables.size,
@@ -371,7 +385,10 @@ private fun UangmuApp() {
                 }
             )
             AppScreen.SETTINGS -> SettingsScreen(
-                cycle = cycle,
+                ledger = ledgerConfig,
+                currentPace = currentPace,
+                snapshot = snapshot,
+                latestCheckpoint = latestCheckpoint,
                 handlers = HandlerRegistry.handlers,
                 enabledHandlers = enabledHandlers,
                 realityCheckEnabled = realityCheckEnabled,
@@ -383,17 +400,19 @@ private fun UangmuApp() {
                 syncing = syncing,
                 onBack = { screen = AppScreen.HOME },
                 onOpenSignalLogs = { screen = AppScreen.LOGS },
+                onOpenReconcileBalance = { reconcileSheetOpen = true },
                 onOpenHandlerDetail = { id ->
                     selectedHandlerId = id
                     screen = AppScreen.HANDLER_DETAIL
                 },
-                onSaveCycle = { total, daily, target, targetDate ->
-                    repo.db.updateCycle(cycle.id, targetDate, total, daily, target)
+                onSavePace = { daily, targetDate, reserve ->
+                    repo.db.appendPaceSetting(
+                        effectiveDateKey = currentTodayKey,
+                        dailyTarget = daily,
+                        targetDateKey = targetDate,
+                        protectedReserve = reserve
+                    )
                     UangmuRunwayWidget.refreshAll(context)
-                },
-                onStartFreshCycle = {
-                    startFreshCycleFromCurrent()
-                    screen = AppScreen.HOME
                 },
                 onToggleHandler = { handlerId, enabled ->
                     repo.db.setHandlerEnabled(handlerId, enabled)
@@ -497,12 +516,25 @@ private fun UangmuApp() {
         }
 
         if (selectedEntry != null) {
+            val mergeCandidates = remember(selectedEntry, entries, exclusions) {
+                Reconciler.findManualMergeCandidates(selectedEntry, entries, exclusions)
+            }
+            val lateAdjEntry = remember(selectedEntry, latestCheckpoint, latestAdjustmentEntry) {
+                if (BalanceReconciliation.isEligibleForLateSignalAdjustmentReduction(
+                        entry = selectedEntry,
+                        latestCheckpoint = latestCheckpoint,
+                        adjustmentEntry = latestAdjustmentEntry
+                    )
+                ) latestAdjustmentEntry else null
+            }
             EntryDetailSheet(
                 entry = selectedEntry,
                 impact = snapshot.entryImpacts[selectedEntry.id],
                 receivables = receivables.filter { it.entryId == selectedEntry.id },
                 activeReceivables = activeReceivables,
                 activePayables = activePayables,
+                mergeCandidates = mergeCandidates,
+                lateSignalAdjustmentEntry = lateAdjEntry,
                 onDismiss = { selectedEntryId = null },
                 onToggleDispute = { id, status ->
                     repo.db.setEntryStatus(id, status)
@@ -515,13 +547,23 @@ private fun UangmuApp() {
                     repo.db.unmergeEvidenceIntoNewEntry(ev.id, UUID.randomUUID().toString())
                     UangmuRunwayWidget.refreshAll(context)
                 },
+                onMergeEntries = { keepId, absorbId ->
+                    repo.db.mergeEntries(keepId, absorbId)
+                    UangmuRunwayWidget.refreshAll(context)
+                    Toast.makeText(context, "Transaksi digabungkan", Toast.LENGTH_SHORT).show()
+                },
+                onReduceReconciliationAdjustment = { adjId, amt, srcId ->
+                    repo.db.reduceReconciliationAdjustment(adjId, amt, srcId)
+                    UangmuRunwayWidget.refreshAll(context)
+                    Toast.makeText(context, "Penyesuaian saldo dikurangi", Toast.LENGTH_SHORT).show()
+                },
                 onDeleteEntry = { id ->
                     repo.db.deleteEntry(id)
                     selectedEntryId = null
                     UangmuRunwayWidget.refreshAll(context)
                 },
-                onSaveTalangan = { entryId, cycleId, whatLabel, items ->
-                    repo.db.saveEntryTalanganSplit(entryId, cycleId, whatLabel, items)
+                onSaveTalangan = { entryId, whatLabel, items ->
+                    repo.db.saveEntryTalanganSplit(entryId, whatLabel, items)
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onRepayReceivable = { recId, amt ->
@@ -575,7 +617,7 @@ private fun UangmuApp() {
                 payables = payables,
                 initialTab = if (activeReceivables.isEmpty() && activePayables.isNotEmpty()) 1 else 0,
                 onAddPayable = { counterparty, amount, origin, note ->
-                    repo.db.createPayable(cycle.id, counterparty, amount, origin, note)
+                    repo.db.createPayable(counterparty, amount, origin, note)
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onRepayPayable = { payableId, amt ->
@@ -589,6 +631,62 @@ private fun UangmuApp() {
             )
         }
 
+        if (reconcileSheetOpen) {
+            val pendingIncomes = remember(entries) { entries.filter { it.isPendingIncome } }
+            val unparsedNominalSince = remember(logs, latestCheckpoint) {
+                val sinceMs = latestCheckpoint?.reconciledAt?.let { IdrAndWib.parseIsoToEpochMs(it) }
+                logs.filter { log ->
+                    log.outcome == "unparsed" &&
+                        SignalReparser.hasExactIdrAmount(log) &&
+                        (sinceMs == null || (IdrAndWib.parseIsoToEpochMs(log.createdAt) ?: Long.MAX_VALUE) >= sinceMs)
+                }
+            }
+            val nearDuplicates = remember(entries, latestCheckpoint, exclusions) {
+                Reconciler.findNearDuplicatePairs(
+                    entries = entries,
+                    sinceIso = latestCheckpoint?.reconciledAt,
+                    exclusions = exclusions
+                )
+            }
+            ReconcileBalanceSheet(
+                expected = expectedBalance,
+                activeReceivablesTotal = activeReceivables.sumOf { it.remainingAmount },
+                walletLabels = ledgerConfig.walletLabels,
+                checkpoints = checkpoints,
+                pendingIncomes = pendingIncomes,
+                unparsedNominalLogs = unparsedNominalSince,
+                nearDuplicatePairs = nearDuplicates,
+                syncing = syncing,
+                relayActive = pairedInbox.isRelayActive,
+                onDismiss = { reconcileSheetOpen = false },
+                onTriggerSync = { syncEmails(showToast = false) },
+                onOpenSignalLogs = { screen = AppScreen.LOGS },
+                onReparseAllUnparsed = {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { repo.reparseAllUnparsedSignals() }
+                        val msg = "Selesai: ${res.parsed} berhasil, ${res.ignored} diabaikan, ${res.stillUnparsed} masih belum cocok"
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onSelectPendingIncome = { selectedEntryId = it.id },
+                onMergePair = { keepId, absorbId ->
+                    repo.db.mergeEntries(keepId, absorbId)
+                    UangmuRunwayWidget.refreshAll(context)
+                    Toast.makeText(context, "Duplikat digabungkan", Toast.LENGTH_SHORT).show()
+                },
+                onSaveCheckpoint = { actualCash, resolutionKind, breakdown, note ->
+                    repo.recordBalanceCheckpoint(
+                        expected = expectedBalance,
+                        actualPhysicalCash = actualCash,
+                        resolutionKind = resolutionKind,
+                        breakdown = breakdown,
+                        note = note
+                    )
+                    Toast.makeText(context, "Rekonsiliasi saldo disimpan", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
         val selectedSummary = selectedSummaryDateKey?.let { snapshot.dailySummaries[it] }
         if (selectedSummary != null) {
             DailySummarySheet(
@@ -596,7 +694,8 @@ private fun UangmuApp() {
                 snapshot = snapshot,
                 dayEntries = entries.filter { it.occurredDateKey == selectedSummary.dateKey },
                 isAutoPopup = summaryIsAutoPopup,
-                onDismiss = { selectedSummaryDateKey = null }
+                onDismiss = { selectedSummaryDateKey = null },
+                onOpenReconcileBalance = { reconcileSheetOpen = true }
             )
         }
     }

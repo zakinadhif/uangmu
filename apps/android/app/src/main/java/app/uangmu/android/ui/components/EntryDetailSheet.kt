@@ -82,12 +82,16 @@ fun EntryDetailSheet(
     receivables: List<ReceivableRecord> = emptyList(),
     activeReceivables: List<ReceivableRecord> = emptyList(),
     activePayables: List<PayableRecord> = emptyList(),
+    mergeCandidates: List<UangmuEntry> = emptyList(),
+    lateSignalAdjustmentEntry: UangmuEntry? = null,
     onDismiss: () -> Unit,
     onToggleDispute: (entryId: String, nextStatus: EntryStatus) -> Unit,
     onSaveEdit: (entryId: String, amount: Long, merchant: String, note: String?) -> Unit,
     onUnmergeEvidence: (evidence: EntryEvidence) -> Unit,
+    onMergeEntries: (keepEntryId: String, absorbEntryId: String) -> Unit = { _, _ -> },
+    onReduceReconciliationAdjustment: (adjustmentEntryId: String, amount: Long, sourceEntryId: String) -> Unit = { _, _, _ -> },
     onDeleteEntry: (entryId: String) -> Unit,
-    onSaveTalangan: (entryId: String, cycleId: String, whatLabel: String?, items: List<Pair<String, Long>>) -> Unit = { _, _, _, _ -> },
+    onSaveTalangan: (entryId: String, whatLabel: String?, items: List<Pair<String, Long>>) -> Unit = { _, _, _ -> },
     onRepayReceivable: (receivableId: String, amount: Long) -> Unit = { _, _ -> },
     onForgiveReceivable: (receivableId: String) -> Unit = {},
     onReclassifyKind: (entryId: String, kind: TransactionKind) -> Unit = { _, _ -> },
@@ -104,6 +108,7 @@ fun EntryDetailSheet(
     var noteText by remember(entry.id) { mutableStateOf(entry.note.orEmpty()) }
     var expandedEvidenceId by remember(entry.id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
+    var confirmMergeTarget by remember(entry.id) { mutableStateOf<UangmuEntry?>(null) }
     var splitOpen by remember(entry.id) { mutableStateOf(false) }
     var splitWhatText by remember(entry.id) { mutableStateOf(if (entry.needsContext) "" else entry.merchant) }
     var nextDraftRowId by remember(entry.id) { mutableStateOf(2) }
@@ -203,7 +208,7 @@ fun EntryDetailSheet(
                         }
                         TransactionKind.INCOME -> {
                             when (entry.incomeDisposition) {
-                                IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana siklus")
+                                IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana")
                                 IncomeDisposition.RECEIVABLE_REPAYMENT -> append(" · Pelunasan talangan")
                                 IncomeDisposition.LOAN_BORROWED -> append(" · Utang (pinjaman)")
                                 IncomeDisposition.UNASSIGNED -> append(" · Perlu ditandai")
@@ -240,6 +245,47 @@ fun EntryDetailSheet(
                             selectedLabelColor = Color.White
                         )
                     )
+                }
+            }
+
+            if (lateSignalAdjustmentEntry != null) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, UangmuColors.Smoothing)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(UangmuColors.SmoothingBg)
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Sudah masuk penyesuaian saldo?",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = UangmuColors.Smoothing
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Transaksi ini terjadi sebelum rekonsiliasi terakhir (penyesuaian ${IdrAndWib.formatIdr(lateSignalAdjustmentEntry.amount)}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = UangmuColors.Ink
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onReduceReconciliationAdjustment(
+                                    lateSignalAdjustmentEntry.id,
+                                    entry.amount,
+                                    entry.id
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Kurangi penyesuaian saldo", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
@@ -387,7 +433,7 @@ fun EntryDetailSheet(
                     FilterChip(
                         selected = entry.incomeDisposition == IncomeDisposition.CYCLE_TOPUP,
                         onClick = { onSetIncomeDisposition(entry.id, IncomeDisposition.CYCLE_TOPUP) },
-                        label = { Text("Tambah dana siklus", fontSize = 12.sp) },
+                        label = { Text("Tambah dana", fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = UangmuColors.Ink,
                             selectedLabelColor = Color.White
@@ -659,7 +705,7 @@ fun EntryDetailSheet(
                                 val whatPatch = splitWhatText.trim().takeIf {
                                     it.isNotEmpty() && (entry.needsContext || it != entry.merchant)
                                 }
-                                onSaveTalangan(entry.id, entry.cycleId, whatPatch, validItems)
+                                onSaveTalangan(entry.id, whatPatch, validItems)
                                 splitOpen = false
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -732,6 +778,49 @@ fun EntryDetailSheet(
                     Spacer(Modifier.height(6.dp))
                 }
             }
+            }
+
+            if (mergeCandidates.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = "GABUNGKAN DUPLIKAT?",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = UangmuColors.InkMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                mergeCandidates.forEach { candidate ->
+                    OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, UangmuColors.Border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = candidate.merchant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${IdrAndWib.formatIdr(candidate.amount)} · ${IdrAndWib.formatWibTime(candidate.occurredAt)} WIB · ${candidate.handlerId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = UangmuColors.InkSubtle
+                                )
+                            }
+                            TextButton(onClick = { confirmMergeTarget = candidate }) {
+                                Text("Gabungkan", fontWeight = FontWeight.Bold, color = UangmuColors.Ink)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
             }
 
             Spacer(Modifier.height(20.dp))
@@ -834,6 +923,30 @@ fun EntryDetailSheet(
                 )
             }
         }
+    }
+
+    val mergeTarget = confirmMergeTarget
+    if (mergeTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmMergeTarget = null },
+            title = { Text("Gabungkan transaksi?") },
+            text = {
+                Text("Semua bukti dari \"${mergeTarget.merchant}\" (${IdrAndWib.formatIdr(mergeTarget.amount)}) akan digabungkan ke \"${entry.merchant}\".")
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMergeTarget = null }) { Text("Batal") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmMergeTarget = null
+                        onMergeEntries(entry.id, mergeTarget.id)
+                    }
+                ) {
+                    Text("Gabungkan", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     if (confirmDelete) {

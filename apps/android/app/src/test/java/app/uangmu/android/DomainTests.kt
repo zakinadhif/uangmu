@@ -1,9 +1,11 @@
 package app.uangmu.android
 
 import app.uangmu.android.data.PairedInboxState
+import app.uangmu.android.domain.BalanceCheckpoint
+import app.uangmu.android.domain.BalanceReconciliation
+import app.uangmu.android.domain.BalanceResolutionKind
 import app.uangmu.android.domain.BankJagoHandler
 import app.uangmu.android.domain.ClaimsCodec
-import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryProjector
@@ -22,18 +24,22 @@ import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.InputChannel
+import app.uangmu.android.domain.LedgerConfig
 import app.uangmu.android.domain.ListenerDiagnostics
 import app.uangmu.android.domain.ListenerHealthSnapshot
 import app.uangmu.android.domain.LogExporter
+import app.uangmu.android.domain.PaceSetting
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.PayableOrigin
 import app.uangmu.android.domain.PayableRecord
 import app.uangmu.android.domain.PayableStatus
+import app.uangmu.android.domain.RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID
 import app.uangmu.android.domain.RawEmailInput
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
+import app.uangmu.android.domain.ReconcileDecision
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.RunwayHealthState
@@ -44,6 +50,7 @@ import app.uangmu.android.domain.SpendHandler
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
 import app.uangmu.android.domain.UangmuEntry
+import app.uangmu.android.domain.WalletBreakdownItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -428,7 +435,6 @@ class DomainTests {
     fun reconcilesDelayedEmailNonTimingAndNeverSameChannel() {
         val existing = UangmuEntry(
             id = "e1",
-            cycleId = "c1",
             handlerId = "bank-jago",
             direction = TransactionDirection.OUT,
             kind = TransactionKind.EXPENSE,
@@ -470,23 +476,12 @@ class DomainTests {
             rawSummary = "Email",
             rawPayload = "{}"
         )
-        val match = Reconciler.findMatchingEntry("c1", delayedEmail, listOf(existing))
-        assertEquals("e1", match?.entry?.id)
-        assertEquals("attribute_fingerprint", match?.reason)
+        val match = Reconciler.findMatchingEntry(delayedEmail, listOf(existing)) as ReconcileDecision.AutoMerge
+        assertEquals("e1", match.entry.id)
+        assertEquals("attribute_fingerprint", match.reason)
 
         val duplicateNotif = delayedEmail.copy(channel = EvidenceChannel.ANDROID_NOTIFICATION)
-        assertNull(Reconciler.findMatchingEntry("c1", duplicateNotif, listOf(existing)))
-
-        assertEquals(
-            "KOPI KENANGAN RUKO",
-            Reconciler.resolveMergedMerchant(
-                "Kopi Kenangan",
-                listOf(EvidenceChannel.ANDROID_NOTIFICATION),
-                "KOPI KENANGAN RUKO",
-                EvidenceChannel.EMAIL,
-                userEdited = false
-            )
-        )
+        assertTrue(Reconciler.findMatchingEntry(duplicateNotif, listOf(existing)) is ReconcileDecision.NoMatch)
     }
 
     @Test
@@ -532,9 +527,10 @@ class DomainTests {
             rawPayload = "{}",
             claims = EvidenceClaims(merchantPan = FieldClaim("9360000000000000088", FieldPriority.BANK_RECEIPT_FACT))
         )
-        assertEquals("merchant_pan", Reconciler.findMatchingEntry("c1", sameHandlerPan, listOf(jagoEntry))?.reason)
+        val modeAMatch = Reconciler.findMatchingEntry(sameHandlerPan, listOf(jagoEntry)) as ReconcileDecision.AutoMerge
+        assertEquals("merchant_pan", modeAMatch.reason)
 
-        // Mode B: Linked-rail GoPay notification within 10 min matches; > 10 min rejected
+        // Mode B: Linked-rail GoPay notification within 10 min matches; > 10 min suggests merge
         val gopayClose = ParsedSignal(
             handlerId = "gopay",
             channel = EvidenceChannel.ANDROID_NOTIFICATION,
@@ -551,21 +547,20 @@ class DomainTests {
             )
         )
         val modeB = Reconciler.findMatchingEntry(
-            "c1", gopayClose, listOf(jagoEntry),
+            gopayClose, listOf(jagoEntry),
+            incomingRole = HandlerRole.PRIMARY_ACCOUNT,
+            incomingPartnerAliases = setOf("gopay", "gojek")
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("linked_rail_pair", modeB.reason)
+        assertEquals("gf1", modeB.entry.id)
+
+        val gopayLate = gopayClose.copy(occurredAt = "2026-10-30T05:25:00.000Z")
+        val modeBSuggest = Reconciler.findMatchingEntry(
+            gopayLate, listOf(jagoEntry),
             incomingRole = HandlerRole.PRIMARY_ACCOUNT,
             incomingPartnerAliases = setOf("gopay", "gojek")
         )
-        assertEquals("linked_rail_pair", modeB?.reason)
-        assertEquals("gf1", modeB?.entry?.id)
-
-        val gopayLate = gopayClose.copy(occurredAt = "2026-10-30T05:25:00.000Z")
-        assertNull(
-            Reconciler.findMatchingEntry(
-                "c1", gopayLate, listOf(jagoEntry),
-                incomingRole = HandlerRole.PRIMARY_ACCOUNT,
-                incomingPartnerAliases = setOf("gopay", "gojek")
-            )
-        )
+        assertTrue(modeBSuggest is ReconcileDecision.SuggestMerge)
 
         // Mode C: Enrichment-only Gojek receipt with bounded fee/voucher tolerance
         val gojekReceipt = ParsedSignal(
@@ -585,13 +580,13 @@ class DomainTests {
             )
         )
         val modeC = Reconciler.findMatchingEntry(
-            "c1", gojekReceipt, listOf(jagoEntry),
+            gojekReceipt, listOf(jagoEntry),
             incomingRole = HandlerRole.ENRICHMENT_ONLY,
             incomingPartnerAliases = setOf("gopay", "gojek")
-        )
-        assertEquals("enrichment_receipt", modeC?.reason)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("enrichment_receipt", modeC.reason)
 
-        // Mode D: Manual-first binds only when unambiguous single candidate exists
+        // Mode D: Manual-first auto-merges single candidate, suggests merge when ambiguous
         val manualEv1 = EntryEvidence(
             id = "m-ev-1", entryId = "m1", handlerId = "manual", channel = EvidenceChannel.MANUAL,
             externalTxId = null, amount = 25_000L, merchant = "Nasi Padang",
@@ -605,11 +600,14 @@ class DomainTests {
             merchant = "Warung Padang", occurredAt = "2026-10-30T05:05:00.000Z",
             rawSummary = "b", rawPayload = "{}"
         )
-        assertEquals("manual_first_bind", Reconciler.findMatchingEntry("c1", bankLater, listOf(manualEntry1))?.reason)
+        val modeD = Reconciler.findMatchingEntry(bankLater, listOf(manualEntry1)) as ReconcileDecision.AutoMerge
+        assertEquals("manual_first_bind", modeD.reason)
 
         val manualEv2 = manualEv1.copy(id = "m-ev-2", entryId = "m2")
         val manualEntry2 = manualEntry1.copy(id = "m2", evidences = listOf(manualEv2))
-        assertNull(Reconciler.findMatchingEntry("c1", bankLater, listOf(manualEntry1, manualEntry2)))
+        val modeDAmbig = Reconciler.findMatchingEntry(bankLater, listOf(manualEntry1, manualEntry2))
+        assertTrue(modeDAmbig is ReconcileDecision.SuggestMerge)
+        assertEquals(2, (modeDAmbig as ReconcileDecision.SuggestMerge).candidates.size)
     }
 
     private fun mkEntry(
@@ -621,7 +619,6 @@ class DomainTests {
         status: EntryStatus = EntryStatus.ACTIVE
     ) = UangmuEntry(
         id = id,
-        cycleId = "c1",
         handlerId = "bank-jago",
         direction = TransactionDirection.OUT,
         kind = kind,
@@ -637,60 +634,68 @@ class DomainTests {
         updatedAt = "${date}T$time"
     )
 
+    private fun mkLedger(
+        initialLiquidFunds: Long = 1_000_000L,
+        initializedDateKey: String = "2026-10-01"
+    ) = LedgerConfig(
+        initialLiquidFunds = initialLiquidFunds,
+        initializedAt = "${initializedDateKey}T00:00:00.000Z",
+        initializedDateKey = initializedDateKey
+    )
+
+    private fun mkPace(
+        dailyTarget: Long = 80_000L,
+        targetDateKey: String? = "2026-10-11",
+        effectiveDateKey: String = "2026-10-01",
+        protectedReserve: Long = 0L,
+        id: String = "pace-$effectiveDateKey",
+        createdAt: String = "${effectiveDateKey}T00:00:00.000Z"
+    ) = PaceSetting(
+        id = id,
+        effectiveDateKey = effectiveDateKey,
+        dailyTarget = dailyTarget,
+        targetDateKey = targetDateKey,
+        protectedReserve = protectedReserve,
+        createdAt = createdAt
+    )
+
     @Test
     fun computesDerivedSavingsTargetAndClampsOverBudget() {
         assertEquals(200_000L, RunwayEngine.computeDerivedSavingsTarget(1_000_000L, 80_000L, 10))
         assertEquals(0L, RunwayEngine.computeDerivedSavingsTarget(1_000_000L, 120_000L, 10))
+        assertEquals(100_000L, RunwayEngine.computeHorizonBuffer(1_000_000L, 80_000L, 10, protectedReserve = 100_000L))
     }
 
     @Test
-    fun optionA_underspendRollsOverIntoFutureDailyAllowance() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-11",
-            totalFunds = 1_000_000L,
-            dailyTarget = 80_000L,
-            savingsTarget = 200_000L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+    fun mode2_underspendGrowsBufferWithoutOptionACreep() {
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
         val snap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(mkEntry("1", 35_000L, "2026-10-01")),
+            ledger = ledger,
+            paceHistory = pace,
+            entries = listOf(mkEntry("1", 35_000L, "2026-10-01")),
             todayDateKey = "2026-10-02"
         )
-        assertEquals(200_000L, snap.remainingSavingsTarget)
-        assertEquals(0L, snap.eatingIntoSavings)
-        // Day 1 saved 45_000 over 9 remaining days = +5_000/hari
+        // 1,000,000 - 35,000 = 965,000. Needed for 9 days at 80k = 720,000 -> buffer 245,000.
+        assertEquals(965_000L, snap.ownedLiquidFunds)
+        assertEquals(245_000L, snap.surplusBuffer)
+        assertEquals(80_000L, snap.todayAllowance) // No Option A lifestyle creep!
+        assertEquals(80_000L, snap.safeToSpendToday)
         val day1 = snap.dailySummaries["2026-10-01"]!!
         assertEquals(45_000L, day1.underspendRollover)
-        assertEquals(5_000L, day1.dailyPaceDelta)
-        assertEquals(85_000L, day1.nextDayAllowance)
-        // Day 2 starts with 85_000 allowance
-        assertEquals(85_000L, snap.todayAllowance)
-        assertEquals(85_000L, snap.safeToSpendToday)
-        assertEquals(0L, snap.entryImpacts["1"]?.overspendPortion)
+        assertEquals(0L, day1.dailyPaceDelta)
+        assertEquals(80_000L, day1.nextDayAllowance)
         assertEquals(RunwayHealthState.HEALTHY, snap.health)
     }
 
     @Test
-    fun option2_overspendAbsorbsFromSavingsBeforeFutureAllowance() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-11",
-            totalFunds = 1_000_000L,
-            dailyTarget = 80_000L,
-            savingsTarget = 200_000L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+    fun mode2_overspendAbsorbsFromBufferBeforeTighteningPace() {
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
         val snap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(
+            ledger = ledger,
+            paceHistory = pace,
+            entries = listOf(
                 mkEntry("1", 180_000L, "2026-10-01"),
                 mkEntry("2", 500_000L, "2026-10-01", kind = TransactionKind.TRANSFER),
                 mkEntry("3", 300_000L, "2026-10-01", kind = TransactionKind.INCOME),
@@ -698,13 +703,12 @@ class DomainTests {
             ),
             todayDateKey = "2026-10-01"
         )
-        assertEquals(800_000L, snap.spendablePool)
+        assertEquals(820_000L, snap.ownedLiquidFunds)
         assertEquals(80_000L, snap.dailyTarget)
         assertEquals(-100_000L, snap.safeToSpendToday)
         assertEquals(100_000L, snap.todayAbsorbedBySavings)
         assertEquals(0L, snap.todayFutureAllowanceHit)
-        assertEquals(100_000L, snap.remainingSavingsTarget)
-        // Tomorrow stays protected at 80_000/hari
+        assertEquals(100_000L, snap.surplusBuffer)
         assertEquals(80_000L, snap.futureDailyPace)
         assertEquals(0L, snap.futureDailyDelta)
         assertEquals(RunwayHealthState.SMOOTHING, snap.health)
@@ -717,25 +721,13 @@ class DomainTests {
     }
 
     @Test
-    fun partialCrossingTransactionAndSavingsExhaustionSpillover() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-06", // 5 days
-            totalFunds = 500_000L,
-            dailyTarget = 90_000L, // spendable 450_000, savings 50_000
-            savingsTarget = 50_000L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
-        // Day 1 allowance = 90_000, savings = 50_000, daysAfterDay = 4
-        // Tx1 = 60_000 -> within allowance (0 overspend)
-        // Tx2 = 100_000 -> cumulative 160_000, overspendPortion = 70_000 (50_000 absorbed by savings, 20_000 hits future = 5_000/hari)
-        // Tx3 = 20_000 -> cumulative 180_000, overspendPortion = 20_000 (0 savings left, 20_000 hits future = 5_000/hari)
+    fun partialCrossingTransactionAndBufferExhaustionSpillover() {
+        val ledger = mkLedger(500_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 90_000L, targetDateKey = "2026-10-06")) // 5 days
         val snap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(
+            ledger = ledger,
+            paceHistory = pace,
+            entries = listOf(
                 mkEntry("tx1", 60_000L, "2026-10-01", "01:00:00.000Z"),
                 mkEntry("tx2", 100_000L, "2026-10-01", "02:00:00.000Z"),
                 mkEntry("tx3", 20_000L, "2026-10-01", "03:00:00.000Z")
@@ -757,7 +749,7 @@ class DomainTests {
         assertEquals(20_000L, i3.futureAllowanceHit)
         assertEquals(5_000L, i3.dailyAllowanceHit)
 
-        assertEquals(0L, snap.remainingSavingsTarget)
+        assertEquals(0L, snap.surplusBuffer)
         assertEquals(50_000L, snap.todayAbsorbedBySavings)
         assertEquals(40_000L, snap.todayFutureAllowanceHit)
         assertEquals(-10_000L, snap.dailySummaries["2026-10-01"]!!.dailyPaceDelta)
@@ -766,21 +758,13 @@ class DomainTests {
     }
 
     @Test
-    fun zeroSavingsTargetAndTargetDateReachedSummaries() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-06", // 5 days
-            totalFunds = 250_000L,
-            dailyTarget = 50_000L,
-            savingsTarget = 0L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+    fun zeroBufferAndTargetDateReachedContinuesLiveWithoutFreeze() {
+        val ledger = mkLedger(250_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 50_000L, targetDateKey = "2026-10-06"))
         val day1Snap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(mkEntry("a", 90_000L, "2026-10-01")),
+            ledger = ledger,
+            paceHistory = pace,
+            entries = listOf(mkEntry("a", 90_000L, "2026-10-01")),
             todayDateKey = "2026-10-01"
         )
         assertEquals(0L, day1Snap.todayAbsorbedBySavings)
@@ -790,13 +774,18 @@ class DomainTests {
         assertEquals(RunwayHealthState.EATING_SAVINGS, day1Snap.health)
 
         val reached = RunwayEngine.computeRunwaySnapshot(
-            cycle,
-            listOf(mkEntry("a", 200_000L, "2026-10-03")),
-            todayDateKey = "2026-10-06"
+            ledger = ledger,
+            paceHistory = pace,
+            entries = listOf(mkEntry("a", 200_000L, "2026-10-03")),
+            todayDateKey = "2026-10-06",
+            summaryDateKeys = setOf("2026-10-03", "2026-10-05")
         )
         assertTrue(reached.isTargetDateReached)
-        assertEquals(50_000L, reached.actualSaved)
-        assertEquals(RunwayHealthState.TARGET_REACHED, reached.health)
+        assertTrue(reached.isOpenRunwayMode) // Continues live in Mode 1 without freeze!
+        assertEquals(50_000L, reached.ownedLiquidFunds)
+        assertEquals(50_000L, reached.todayAllowance)
+        assertEquals(1, reached.runwayDays)
+        assertEquals(RunwayHealthState.HEALTHY, reached.health)
         assertNotNull(reached.dailySummaries["2026-10-05"])
         assertNotNull(reached.dailySummaries["2026-10-03"])
     }
@@ -1136,12 +1125,12 @@ class DomainTests {
         assertEquals(100_000L, myRem + friendsRem.sum())
 
         val grouped = ReceivableRecord(
-            id = "r-grp", cycleId = "c1", entryId = "gf1",
+            id = "r-grp", entryId = "gf1",
             counterparty = "GoFood · 3 teman", amountTotal = 60_000L, amountSettled = 0L,
             status = ReceivableStatus.ACTIVE, createdAt = "2026-10-01T05:00:00.000Z", updatedAt = "2026-10-01T05:00:00.000Z"
         )
         val friendBudi = ReceivableRecord(
-            id = "r-budi", cycleId = "c1", entryId = "gf2",
+            id = "r-budi", entryId = "gf2",
             counterparty = "Budi", amountTotal = 20_000L, amountSettled = 0L,
             status = ReceivableStatus.ACTIVE, createdAt = "2026-10-01T05:01:00.000Z", updatedAt = "2026-10-01T05:01:00.000Z"
         )
@@ -1154,22 +1143,19 @@ class DomainTests {
         assertEquals(3, matches[1].divisorHint)
 
         // RunwayEngine conservation: Rp 80.000 fronted -> 20k repaid -> 20k repaid -> 20k forgiven (stays out)
-        val cycle = CycleConfig(
-            id = "c1", startDateKey = "2026-10-01", targetDateKey = "2026-10-11",
-            totalFunds = 1_000_000L, dailyTarget = 80_000L, savingsTarget = 200_000L,
-            isActive = true, createdAt = "2026-10-01T00:00:00.000Z", updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
         val fronted = mkEntry("gf", 80_000L, "2026-10-01").copy(lentTotal = 60_000L, lentSettled = 0L, lentActive = 60_000L)
-        val snap0 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(fronted), todayDateKey = "2026-10-01")
+        val snap0 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(fronted), todayDateKey = "2026-10-01")
         assertEquals(80_000L, snap0.totalSpent)
 
         val repaidTwo = fronted.copy(lentSettled = 40_000L, lentActive = 20_000L)
-        val snap2 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(repaidTwo), todayDateKey = "2026-10-01")
+        val snap2 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(repaidTwo), todayDateKey = "2026-10-01")
         assertEquals(40_000L, snap2.totalSpent)
 
         // Forgiving remaining 20k does NOT increase lentSettled, so spent stays 40k (20k meal + 20k Berbagi)
         val forgivenLast = fronted.copy(lentSettled = 40_000L, lentActive = 0L)
-        val snap3 = RunwayEngine.computeRunwaySnapshot(cycle, listOf(forgivenLast), todayDateKey = "2026-10-01")
+        val snap3 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(forgivenLast), todayDateKey = "2026-10-01")
         assertEquals(40_000L, snap3.totalSpent)
     }
 
@@ -1227,6 +1213,19 @@ class DomainTests {
         val emptyJson = LogExporter.buildDebugExportJson(health, emptyList(), emptyList(), "2026-10-30T03:00:00.000Z")
         assertTrue(emptyJson.contains("\"signalLogs\": []"))
         assertTrue(emptyJson.contains("\"diagnosticLogs\": []"))
+
+        val specimen = LogExporter.buildSingleSignalSpecimenJson(signal)
+        assertTrue(specimen.startsWith("{\n"))
+        assertTrue(specimen.endsWith("\n}"))
+        assertTrue(specimen.contains("  \"id\": \"s1\","))
+        assertTrue(specimen.contains("  \"handlerId\": \"bank-jago\","))
+        assertTrue(specimen.contains("  \"channel\": \"android_notification\","))
+        assertTrue(specimen.contains("  \"outcome\": \"unparsed\","))
+        assertTrue(specimen.contains("  \"reason\": \"Belum cocok \\\"arketipe\\\"\\nbaris 2\","))
+        assertTrue(specimen.contains("  \"rawSummary\": \"Jago — test\\\\slash\","))
+        assertTrue(specimen.contains("  \"rawPayload\": \"{\\\"text\\\":\\\"hello\\\"}\","))
+        assertTrue(specimen.contains("  \"occurredAt\": \"2026-10-30T02:00:00.000Z\","))
+        assertTrue(specimen.contains("  \"createdAt\": \"2026-10-30T02:00:01.000Z\""))
     }
 
     @Test
@@ -1540,14 +1539,13 @@ class DomainTests {
         assertTrue(entryOrder1.needsContext)
 
         val match1 = Reconciler.findMatchingEntry(
-            cycleId = "c1",
             signal = gopayNotif,
             existingEntries = listOf(entryOrder1),
             incomingRole = GoPayHandler.role,
             incomingPartnerAliases = GoPayHandler.partnerRailAliases
-        )
-        assertEquals("linked_rail_pair", match1?.reason)
-        assertEquals("e-order1", match1?.entry?.id)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("linked_rail_pair", match1.reason)
+        assertEquals("e-order1", match1.entry.id)
 
         val gopayEv1 = toEvidence("e-order1", "ev-g1", gopayNotif, "2027-01-01T06:52:27.120Z")
         val projectedOrder1 = EntryProjector.project(entryOrder1, listOf(jagoEv1, gopayEv1))
@@ -1562,14 +1560,13 @@ class DomainTests {
         )
 
         val match2 = Reconciler.findMatchingEntry(
-            cycleId = "c1",
             signal = jagoNotif,
             existingEntries = listOf(entryOrder2),
             incomingRole = BankJagoHandler.role,
             incomingPartnerAliases = BankJagoHandler.partnerRailAliases
-        )
-        assertEquals("linked_rail_pair", match2?.reason)
-        assertEquals("e-order2", match2?.entry?.id)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("linked_rail_pair", match2.reason)
+        assertEquals("e-order2", match2.entry.id)
 
         val jagoEv2 = toEvidence("e-order2", "ev-j2", jagoNotif, "2027-01-01T06:52:27.122Z")
         val mergedOrder2 = EntryProjector.project(entryOrder2, listOf(gopayEv2, jagoEv2))
@@ -1595,14 +1592,13 @@ class DomainTests {
             )
         )
         val matchEmailModeA = Reconciler.findMatchingEntry(
-            cycleId = "c1",
             signal = jagoEmail,
             existingEntries = listOf(mergedOrder2),
             incomingRole = BankJagoHandler.role,
             incomingPartnerAliases = BankJagoHandler.partnerRailAliases
-        )
-        assertEquals("attribute_fingerprint", matchEmailModeA?.reason)
-        assertEquals("e-order2", matchEmailModeA?.entry?.id)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("attribute_fingerprint", matchEmailModeA.reason)
+        assertEquals("e-order2", matchEmailModeA.entry.id)
     }
 
     @Test
@@ -2307,10 +2303,10 @@ class DomainTests {
             listOf(topupEv1)
         )
         val match1 = Reconciler.findMatchingEntry(
-            "c1", incomingSig, listOf(entryTopupFirst),
+            incomingSig, listOf(entryTopupFirst),
             incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
-        )
-        assertEquals("complementary_transfer_pair", match1?.reason)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("complementary_transfer_pair", match1.reason)
         val projected1 = EntryProjector.project(entryTopupFirst, listOf(topupEv1, toEv("b1", "ev-i1", incomingSig, incomingSig.occurredAt)))
         assertEquals("Top up via BNI", projected1.merchant)
         assertEquals("Tabungan by Jago", projected1.destinationPocket)
@@ -2323,21 +2319,21 @@ class DomainTests {
             listOf(incomingEv2)
         )
         val match2 = Reconciler.findMatchingEntry(
-            "c1", topupSig, listOf(entryIncomingFirst),
+            topupSig, listOf(entryIncomingFirst),
             incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
-        )
-        assertEquals("complementary_transfer_pair", match2?.reason)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("complementary_transfer_pair", match2.reason)
         val projected2 = EntryProjector.project(entryIncomingFirst, listOf(incomingEv2, toEv("b2", "ev-t2", topupSig, topupSig.occurredAt)))
         assertEquals("Top up via BNI", projected2.merchant)
         assertEquals("Tabungan by Jago", projected2.destinationPocket)
 
         // Same archetypeId duplicate must NOT merge
         val dupTopup = topupSig.copy(occurredAt = "2027-01-01T15:01:55.000Z")
-        assertNull(
+        assertTrue(
             Reconciler.findMatchingEntry(
-                "c1", dupTopup, listOf(entryTopupFirst),
+                dupTopup, listOf(entryTopupFirst),
                 incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
-            )
+            ) is ReconcileDecision.NoMatch
         )
     }
 
@@ -2378,8 +2374,8 @@ class DomainTests {
                 direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT)
             )
         )
-        val modeAMatch = Reconciler.findMatchingEntry("c1", pocketEmailSig, listOf(jagoEntry))
-        assertEquals("source_pocket", modeAMatch?.reason)
+        val modeAMatch = Reconciler.findMatchingEntry(pocketEmailSig, listOf(jagoEntry)) as ReconcileDecision.AutoMerge
+        assertEquals("source_pocket", modeAMatch.reason)
 
         // Mode B: cross-account opposite-direction TRANSFER legs pair within 10 min
         val gopayLeg = ParsedSignal(
@@ -2395,10 +2391,10 @@ class DomainTests {
             )
         )
         val modeBMatch = Reconciler.findMatchingEntry(
-            "c1", gopayLeg, listOf(jagoEntry),
+            gopayLeg, listOf(jagoEntry),
             incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
-        )
-        assertEquals("linked_transfer_pair", modeBMatch?.reason)
+        ) as ReconcileDecision.AutoMerge
+        assertEquals("linked_transfer_pair", modeBMatch.reason)
 
         // Mode A: EXPENSE notif + self-recipient TRANSFER email merge and upgrade kind
         val selfNotifEv = EntryEvidence(
@@ -2429,23 +2425,14 @@ class DomainTests {
                 direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT)
             )
         )
-        val selfMatch = Reconciler.findMatchingEntry("c1", selfEmailSig, listOf(selfEntry))
-        assertEquals("attribute_fingerprint", selfMatch?.reason)
+        val selfMatch = Reconciler.findMatchingEntry(selfEmailSig, listOf(selfEntry)) as ReconcileDecision.AutoMerge
+        assertEquals("attribute_fingerprint", selfMatch.reason)
     }
 
     @Test
-    fun runwayEngineAppliesOnlyCycleTopUpIncomeAndHealsSavingsBuffer() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-11", // 10 days
-            totalFunds = 1_000_000L,
-            dailyTarget = 80_000L, // spendable 800k, savings 200k
-            savingsTarget = 200_000L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+    fun runwayEngineAppliesOnlyCycleTopUpIncomeAndHealsBuffer() {
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
 
         val unassignedInc = mkEntry("u1", 500_000L, "2026-10-01", kind = TransactionKind.INCOME)
             .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.UNASSIGNED)
@@ -2454,102 +2441,303 @@ class DomainTests {
         val transfer = mkEntry("t1", 400_000L, "2026-10-01", kind = TransactionKind.TRANSFER)
 
         val baselineSnap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
+            ledger, pace,
             listOf(unassignedInc, repaymentInc, transfer),
             todayDateKey = "2026-10-02"
         )
-        assertEquals(1_000_000L, baselineSnap.totalFunds)
+        assertEquals(1_000_000L, baselineSnap.ownedLiquidFunds)
         assertEquals(0L, baselineSnap.addedIncomeFunds)
+        // u1 (500k UNASSIGNED) + r1 (300k unlinked RECEIVABLE_REPAYMENT) = 800k unassigned physical cash
+        assertEquals(800_000L, baselineSnap.unassignedIncomeTotal)
+        assertEquals(1_800_000L, baselineSnap.expectedPhysicalCash)
         assertEquals(80_000L, baselineSnap.dailySummaries["2026-10-01"]?.startingAllowance)
-        assertEquals(88_889L, baselineSnap.todayAllowance) // Option A rollover of 80k across 9 remaining days
-        assertEquals(1_000_000L, baselineSnap.remainingFunds)
+        assertEquals(80_000L, baselineSnap.todayAllowance)
 
-        // Day 1 overspend eats 100k of savings -> savingsBuffer becomes 100k.
-        // Day 2 receives 190k CYCLE_TOPUP -> heals savingsBuffer back to 200k (100k),
-        // leaving 90k extra across 9 remaining days = +10k/hari -> Day 2 allowance = 90k.
+        // Day 1 overspend eats 100k of buffer -> buffer 100k.
+        // Day 2 receives 190k CYCLE_TOPUP -> F_owned = 1,010,000, buffer healed to 290,000 (9 days * 80k = 720k).
         val day1Expense = mkEntry("e1", 180_000L, "2026-10-01")
         val day2TopUp = mkEntry("inc2", 190_000L, "2026-10-02", kind = TransactionKind.INCOME)
             .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.CYCLE_TOPUP)
         val healedSnap = RunwayEngine.computeRunwaySnapshot(
-            cycle,
+            ledger, pace,
             listOf(day1Expense, day2TopUp, unassignedInc, repaymentInc, transfer),
             todayDateKey = "2026-10-02"
         )
-        assertEquals(1_190_000L, healedSnap.totalFunds)
+        assertEquals(1_010_000L, healedSnap.ownedLiquidFunds)
         assertEquals(190_000L, healedSnap.addedIncomeFunds)
-        assertEquals(80_000L, healedSnap.dailySummaries["2026-10-01"]?.startingAllowance) // Day 1 untouched
-        assertEquals(200_000L, healedSnap.remainingSavingsTarget) // healed up to plannedSavings
-        assertEquals(90_000L, healedSnap.todayAllowance)
-        assertEquals(1_010_000L, healedSnap.remainingFunds)
+        assertEquals(80_000L, healedSnap.dailySummaries["2026-10-01"]?.startingAllowance)
+        assertEquals(290_000L, healedSnap.surplusBuffer)
+        assertEquals(80_000L, healedSnap.todayAllowance)
     }
 
     @Test
     fun runwayEngineTracksDitalanginAndCashLoanWithoutDoubleCounting() {
-        val cycle = CycleConfig(
-            id = "c1",
-            startDateKey = "2026-10-01",
-            targetDateKey = "2026-10-11", // 10 days
-            totalFunds = 1_000_000L,
-            dailyTarget = 80_000L, // spendable 800k, savings 200k
-            savingsTarget = 200_000L,
-            isActive = true,
-            createdAt = "2026-10-01T00:00:00.000Z",
-            updatedAt = "2026-10-01T00:00:00.000Z"
-        )
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
 
-        // 1. Ditalangin / PayLater: Rp 50.000 on Day 1 reduces Day 1 allowance & remainingFunds.
         val ditalanginActive = PayableRecord(
-            id = "p1", cycleId = "c1", entryId = null,
+            id = "p1", entryId = null,
             counterparty = "Budi", origin = PayableOrigin.DITALANGIN,
             amountTotal = 50_000L, amountSettled = 0L, status = PayableStatus.ACTIVE,
             note = "Nasi padang", occurredDateKey = "2026-10-01",
             createdAt = "2026-10-01T05:00:00.000Z", updatedAt = "2026-10-01T05:00:00.000Z"
         )
         val snapBeforeRepay = RunwayEngine.computeRunwaySnapshot(
-            cycle, emptyList(), todayDateKey = "2026-10-01", payables = listOf(ditalanginActive)
+            ledger, pace, emptyList(), todayDateKey = "2026-10-01", payables = listOf(ditalanginActive)
         )
         assertEquals(30_000L, snapBeforeRepay.safeToSpendToday)
-        assertEquals(950_000L, snapBeforeRepay.remainingFunds)
+        assertEquals(950_000L, snapBeforeRepay.ownedLiquidFunds)
         assertEquals(50_000L, snapBeforeRepay.totalSpent)
         assertEquals(50_000L, snapBeforeRepay.activeDebtTotal)
+        // Physical cash hasn't left yet -> C_expected = 950k + 50k = 1,000k!
+        assertEquals(1_000_000L, snapBeforeRepay.expectedPhysicalCash)
 
-        // Paying it off on Day 2 with a linked EXPENSE (debtRepaidTotal = 50k) must NOT double-count or erase spend.
         val ditalanginSettled = ditalanginActive.copy(amountSettled = 50_000L, status = PayableStatus.SETTLED)
         val repayExpense = mkEntry("rep1", 50_000L, "2026-10-02").copy(debtRepaidTotal = 50_000L)
         val snapAfterRepay = RunwayEngine.computeRunwaySnapshot(
-            cycle, listOf(repayExpense), todayDateKey = "2026-10-02", payables = listOf(ditalanginSettled)
+            ledger, pace, listOf(repayExpense), todayDateKey = "2026-10-02", payables = listOf(ditalanginSettled)
         )
         assertEquals(50_000L, snapAfterRepay.totalSpent)
-        assertEquals(950_000L, snapAfterRepay.remainingFunds)
+        assertEquals(950_000L, snapAfterRepay.ownedLiquidFunds)
         assertEquals(0L, snapAfterRepay.activeDebtTotal)
+        assertEquals(950_000L, snapAfterRepay.expectedPhysicalCash)
 
-        // 2. Cash loan: borrowed income adds 0 to totalFunds/todayAllowance, tracks activeDebtTotal,
-        // and linked repayment expense keeps totalSpent == 0.
         val loanIncome = mkEntry("inc-loan", 200_000L, "2026-10-01", kind = TransactionKind.INCOME)
             .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.LOAN_BORROWED)
         val cashLoanActive = PayableRecord(
-            id = "p2", cycleId = "c1", entryId = "inc-loan",
+            id = "p2", entryId = "inc-loan",
             counterparty = "Alice", origin = PayableOrigin.CASH_LOAN,
             amountTotal = 200_000L, amountSettled = 0L, status = PayableStatus.ACTIVE,
             note = null, occurredDateKey = "2026-10-01",
             createdAt = "2026-10-01T06:00:00.000Z", updatedAt = "2026-10-01T06:00:00.000Z"
         )
         val snapLoanActive = RunwayEngine.computeRunwaySnapshot(
-            cycle, listOf(loanIncome), todayDateKey = "2026-10-01", payables = listOf(cashLoanActive)
+            ledger, pace, listOf(loanIncome), todayDateKey = "2026-10-01", payables = listOf(cashLoanActive)
         )
-        assertEquals(1_000_000L, snapLoanActive.totalFunds)
+        assertEquals(1_000_000L, snapLoanActive.ownedLiquidFunds)
         assertEquals(80_000L, snapLoanActive.todayAllowance)
         assertEquals(0L, snapLoanActive.totalSpent)
-        assertEquals(1_000_000L, snapLoanActive.actualSaved)
         assertEquals(200_000L, snapLoanActive.activeDebtTotal)
+        // Physical cash holds the borrowed 200k -> C_expected = 1,200k!
+        assertEquals(1_200_000L, snapLoanActive.expectedPhysicalCash)
 
         val cashLoanSettled = cashLoanActive.copy(amountSettled = 200_000L, status = PayableStatus.SETTLED)
         val loanRepayExpense = mkEntry("rep2", 200_000L, "2026-10-02").copy(debtRepaidTotal = 200_000L)
         val snapLoanSettled = RunwayEngine.computeRunwaySnapshot(
-            cycle, listOf(loanIncome, loanRepayExpense), todayDateKey = "2026-10-02", payables = listOf(cashLoanSettled)
+            ledger, pace, listOf(loanIncome, loanRepayExpense), todayDateKey = "2026-10-02", payables = listOf(cashLoanSettled)
         )
         assertEquals(0L, snapLoanSettled.totalSpent)
-        assertEquals(1_000_000L, snapLoanSettled.actualSaved)
+        assertEquals(1_000_000L, snapLoanSettled.ownedLiquidFunds)
         assertEquals(0L, snapLoanSettled.activeDebtTotal)
+        assertEquals(1_000_000L, snapLoanSettled.expectedPhysicalCash)
+    }
+
+    @Test
+    fun continuousRunwayMode1PaceHistoryAndProtectedReserveWorkCleanly() {
+        val ledger = mkLedger(1_500_000L, "2026-10-01")
+        val paceHistory = listOf(
+            mkPace(dailyTarget = 50_000L, targetDateKey = null, effectiveDateKey = "2026-10-01", id = "p1"),
+            mkPace(dailyTarget = 40_000L, targetDateKey = null, effectiveDateKey = "2026-10-03", id = "p2", protectedReserve = 300_000L)
+        )
+        val spendDay1 = mkEntry("e1", 20_000L, "2026-10-01")
+        val spendDay3 = mkEntry("e3", 60_000L, "2026-10-03")
+
+        val snap = RunwayEngine.computeRunwaySnapshot(
+            ledger = ledger,
+            paceHistory = paceHistory,
+            entries = listOf(spendDay1, spendDay3),
+            todayDateKey = "2026-10-03",
+            summaryDateKeys = setOf("2026-10-01")
+        )
+        // Day 1 still uses 50k pace (history untouched)
+        assertEquals(50_000L, snap.dailySummaries["2026-10-01"]!!.startingAllowance)
+        assertEquals(30_000L, snap.dailySummaries["2026-10-01"]!!.underspendRollover)
+        // Day 3 uses 40k pace with 300k reserve; F_owned = 1,500k - 80k = 1,420k; available = 1,120k -> 28 days
+        assertTrue(snap.isOpenRunwayMode)
+        assertEquals(40_000L, snap.todayAllowance)
+        assertEquals(-20_000L, snap.safeToSpendToday)
+        assertEquals(1_420_000L, snap.ownedLiquidFunds)
+        assertEquals(28, snap.runwayDays)
+        assertEquals("2026-10-31", snap.estimatedRunoutDateKey)
+        assertEquals(RunwayHealthState.SMOOTHING, snap.health)
+    }
+
+    @Test
+    fun balanceReconciliationBridgeAdjustmentsCodecsSeedAndLateSignalGuard() {
+        val labels = listOf("Bank Jago", "GoPay \"Main\"", "Tunai")
+        assertEquals(labels, BalanceReconciliation.decodeWalletLabels(BalanceReconciliation.encodeWalletLabels(labels)))
+
+        val items = listOf(WalletBreakdownItem("Bank Jago", 900_000L), WalletBreakdownItem("Tunai", 120_000L))
+        assertEquals(items, BalanceReconciliation.decodeBreakdown(BalanceReconciliation.encodeBreakdown(items)))
+
+        val ledger = mkLedger(1_000_000L, "2026-10-01")
+        val driftDownAdj = mkEntry("adj-down", 50_000L, "2026-10-05", "10:00:00.000Z").copy(
+            merchant = "Penyesuaian saldo",
+            evidences = listOf(
+                EntryEvidence(
+                    id = "ev-adj", entryId = "adj-down", handlerId = "manual", channel = EvidenceChannel.MANUAL,
+                    externalTxId = null, amount = 50_000L, merchant = "Penyesuaian saldo",
+                    occurredAt = "2026-10-05T10:00:00.000Z", rawSummary = "adj", rawPayload = "{}",
+                    createdAt = "2026-10-05T10:00:00.000Z", archetypeId = RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID
+                )
+            )
+        )
+        assertTrue(driftDownAdj.isReconciliationAdjustment)
+
+        val scopeCp = BalanceCheckpoint(
+            id = "cp-scope", reconciledAt = "2026-10-04T09:00:00.000Z", reconciledDateKey = "2026-10-04",
+            expectedOwnedFunds = 1_000_000L, activeDebtAtTime = 0L, unassignedIncomeAtTime = 0L,
+            expectedPhysicalCash = 1_000_000L, actualPhysicalCash = 1_200_000L, delta = 200_000L,
+            resolutionKind = BalanceResolutionKind.SCOPE_CORRECTION, adjustmentEntryId = null
+        )
+        val driftCp = BalanceCheckpoint(
+            id = "cp-drift", reconciledAt = "2026-10-05T10:00:00.000Z", reconciledDateKey = "2026-10-05",
+            expectedOwnedFunds = 1_200_000L, activeDebtAtTime = 0L, unassignedIncomeAtTime = 0L,
+            expectedPhysicalCash = 1_200_000L, actualPhysicalCash = 1_150_000L, delta = -50_000L,
+            resolutionKind = BalanceResolutionKind.DRIFT_ADJUSTMENT, adjustmentEntryId = "adj-down"
+        )
+        val expected = BalanceReconciliation.computeExpectedBalance(
+            ledger = ledger,
+            entries = listOf(driftDownAdj),
+            payables = emptyList(),
+            checkpoints = listOf(scopeCp, driftCp)
+        )
+        assertEquals(1_150_000L, expected.ownedLiquidFunds)
+        assertEquals(200_000L, expected.scopeCorrections)
+        assertEquals(1_150_000L, expected.expectedPhysicalCash)
+
+        // Late-signal guard checks
+        val lateExpense = mkEntry("late-1", 25_000L, "2026-10-05", "08:00:00.000Z")
+        val afterExpense = mkEntry("after-1", 25_000L, "2026-10-05", "12:00:00.000Z")
+        val lateIncome = mkEntry("late-inc", 25_000L, "2026-10-05", "08:00:00.000Z", kind = TransactionKind.INCOME)
+            .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.CYCLE_TOPUP)
+        assertTrue(BalanceReconciliation.isEligibleForLateSignalAdjustmentReduction(lateExpense, driftCp, driftDownAdj))
+        assertFalse(BalanceReconciliation.isEligibleForLateSignalAdjustmentReduction(afterExpense, driftCp, driftDownAdj))
+        assertFalse(BalanceReconciliation.isEligibleForLateSignalAdjustmentReduction(lateIncome, driftCp, driftDownAdj))
+        assertFalse(
+            BalanceReconciliation.isEligibleForLateSignalAdjustmentReduction(
+                lateExpense, driftCp, driftDownAdj.copy(status = EntryStatus.DISPUTED)
+            )
+        )
+
+        // v8->v9 migration seed preserves exact active cycle balance across inactive cycles
+        val seedSingle = BalanceReconciliation.computeV8ToV9Seed(1_500_000L, "2026-10-01T00:00:00.000Z", "2026-10-01", 0L)
+        assertEquals(1_500_000L, seedSingle.initialLiquidFunds)
+        assertEquals(0L, seedSingle.scopeCorrectionDelta)
+
+        val seedMulti = BalanceReconciliation.computeV8ToV9Seed(1_500_000L, "2026-10-01T00:00:00.000Z", "2026-10-01", -300_000L)
+        assertEquals(1_800_000L, seedMulti.initialLiquidFunds)
+        assertEquals(1_500_000L, seedMulti.initialLiquidFunds + (-300_000L))
+
+        val seedOverflow = BalanceReconciliation.computeV8ToV9Seed(100_000L, "2026-10-01T00:00:00.000Z", "2026-10-01", 250_000L)
+        assertEquals(100_000L, seedOverflow.initialLiquidFunds)
+        assertEquals(-250_000L, seedOverflow.scopeCorrectionDelta)
+    }
+
+    @Test
+    fun reconcilerHardening_modeARankingWindowDirectionEvidenceAmountAndExclusions() {
+        // 1. Mode A closest-in-time ranking (fixes Monday vs Friday oldest-first bug)
+        val mondayNotif = EntryEvidence(
+            id = "ev-mon", entryId = "mon", handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 25_000L, merchant = "Kopi Kenangan",
+            occurredAt = "2026-10-05T05:00:00.000Z", rawSummary = "mon", rawPayload = "{}",
+            createdAt = "2026-10-05T05:00:00.000Z"
+        )
+        val fridayNotif = mondayNotif.copy(
+            id = "ev-fri", entryId = "fri",
+            occurredAt = "2026-10-09T05:00:00.000Z", createdAt = "2026-10-09T05:00:00.000Z"
+        )
+        val mondayEntry = mkEntry("mon", 25_000L, "2026-10-05").copy(merchant = "Kopi Kenangan", evidences = listOf(mondayNotif))
+        val fridayEntry = mkEntry("fri", 25_000L, "2026-10-09").copy(merchant = "Kopi Kenangan", evidences = listOf(fridayNotif))
+        val fridayEmail = ParsedSignal(
+            handlerId = "bank-jago", channel = EvidenceChannel.EMAIL,
+            amount = 25_000L, direction = TransactionDirection.OUT, kind = TransactionKind.EXPENSE,
+            merchant = "KOPI KENANGAN", occurredAt = "2026-10-09T05:02:00.000Z",
+            rawSummary = "email", rawPayload = "{}"
+        )
+        val rankedMatch = Reconciler.findMatchingEntry(fridayEmail, listOf(mondayEntry, fridayEntry)) as ReconcileDecision.AutoMerge
+        assertEquals("fri", rankedMatch.entry.id)
+
+        // 2. Continuous ±7d window rejects non-ref match > 7d, allows global externalTxId > 7d
+        val farEmailNoRef = fridayEmail.copy(occurredAt = "2026-10-25T05:00:00.000Z")
+        assertTrue(Reconciler.findMatchingEntry(farEmailNoRef, listOf(mondayEntry)) is ReconcileDecision.NoMatch)
+        val refEv = mondayNotif.copy(externalTxId = "TX-GLOBAL-1")
+        val refEntry = mondayEntry.copy(externalTxId = "TX-GLOBAL-1", evidences = listOf(refEv))
+        val farEmailWithRef = farEmailNoRef.copy(externalTxId = "TX-GLOBAL-1")
+        val refMatch = Reconciler.findMatchingEntry(farEmailWithRef, listOf(refEntry)) as ReconcileDecision.AutoMerge
+        assertEquals("external_tx_id", refMatch.reason)
+
+        // 3. linked_transfer_pair direction flip fix + EntryProjector stabilizes composite direction to OUT
+        val jagoOutEv = EntryEvidence(
+            id = "jt-out", entryId = "tr1", handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 104_000L, merchant = "Dari GoPay Tabungan",
+            occurredAt = "2027-01-01T15:06:00.000Z", rawSummary = "jago", rawPayload = "{}",
+            createdAt = "2027-01-01T15:06:00.000Z",
+            claims = EvidenceClaims(
+                amount = FieldClaim(104_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                sourcePocket = FieldClaim("GoPay Tabungan", FieldPriority.NOTIF_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val gopayInEv = EntryEvidence(
+            id = "gp-in", entryId = "tr1", handlerId = "gopay",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 104_000L, merchant = "Top up via Jago",
+            occurredAt = "2027-01-01T15:06:05.000Z", rawSummary = "gopay", rawPayload = "{}",
+            createdAt = "2027-01-01T15:06:05.000Z",
+            claims = EvidenceClaims(
+                amount = FieldClaim(104_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.IN.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val mergedTransfer = EntryProjector.project(
+            mkEntry("tr1", 104_000L, "2027-01-01", kind = TransactionKind.TRANSFER),
+            listOf(jagoOutEv, gopayInEv)
+        )
+        assertEquals(TransactionDirection.OUT, mergedTransfer.direction)
+        val jagoOutEmail = ParsedSignal(
+            handlerId = "bank-jago", channel = EvidenceChannel.EMAIL,
+            amount = 104_000L, direction = TransactionDirection.OUT, kind = TransactionKind.TRANSFER,
+            merchant = "GoPay Tabungan → Main Pocket", sourcePocket = "GoPay Tabungan",
+            occurredAt = "2027-01-01T15:10:00.000Z", rawSummary = "email", rawPayload = "{}"
+        )
+        val transferEmailMatch = Reconciler.findMatchingEntry(jagoOutEmail, listOf(mergedTransfer)) as ReconcileDecision.AutoMerge
+        assertEquals("source_pocket", transferEmailMatch.reason)
+
+        // 4. Evidence-level amount match after manual edit
+        val editedFriday = fridayEntry.copy(amount = 27_000L) // user edited total, evidence still 25k
+        val editedMatch = Reconciler.findMatchingEntry(fridayEmail, listOf(editedFriday)) as ReconcileDecision.AutoMerge
+        assertEquals("fri", editedMatch.entry.id)
+
+        // 5. Exclusion prevents re-merge of unmerged pair + near-duplicate detection respects exclusions
+        val sigKey = Reconciler.signalExclusionKey(
+            fridayEmail.handlerId, fridayEmail.channel, fridayEmail.amount,
+            fridayEmail.occurredAt, fridayEmail.externalTxId, fridayEmail.merchant
+        )
+        val exclusions = setOf(Reconciler.orderedExclusionPair(sigKey, Reconciler.evidenceExclusionKey(fridayNotif)))
+        assertTrue(Reconciler.findMatchingEntry(fridayEmail, listOf(fridayEntry), exclusions = exclusions) is ReconcileDecision.NoMatch)
+
+        val dupA = mkEntry("da", 30_000L, "2026-10-09", "06:00:00.000Z").copy(
+            handlerId = "bank-jago",
+            evidences = listOf(mondayNotif.copy(id = "ev-da", entryId = "da", amount = 30_000L, occurredAt = "2026-10-09T06:00:00.000Z"))
+        )
+        val dupB = mkEntry("db", 30_000L, "2026-10-09", "06:15:00.000Z").copy(
+            handlerId = "gopay",
+            evidences = listOf(mondayNotif.copy(id = "ev-db", entryId = "db", handlerId = "gopay", amount = 30_000L, occurredAt = "2026-10-09T06:15:00.000Z"))
+        )
+        assertEquals(1, Reconciler.findNearDuplicatePairs(listOf(dupA, dupB)).size)
+        assertEquals(1, Reconciler.findManualMergeCandidates(dupA, listOf(dupA, dupB)).size)
+        val dupEx = setOf(
+            Reconciler.orderedExclusionPair(
+                Reconciler.evidenceExclusionKey(dupA.evidences.first()),
+                Reconciler.evidenceExclusionKey(dupB.evidences.first())
+            )
+        )
+        assertTrue(Reconciler.findNearDuplicatePairs(listOf(dupA, dupB), exclusions = dupEx).isEmpty())
     }
 }

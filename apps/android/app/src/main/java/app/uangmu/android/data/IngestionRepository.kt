@@ -9,6 +9,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import app.uangmu.android.domain.BalanceCheckpoint
+import app.uangmu.android.domain.BalanceReconciliation
+import app.uangmu.android.domain.BalanceResolutionKind
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryProjector
 import app.uangmu.android.domain.EntryStatus
@@ -24,6 +27,7 @@ import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawNotificationInput
+import app.uangmu.android.domain.ReconcileDecision
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SignalReparseOutcome
@@ -31,6 +35,7 @@ import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
 import app.uangmu.android.domain.UangmuEntry
+import app.uangmu.android.domain.WalletBreakdownItem
 import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.widget.UangmuRunwayWidget
 import java.util.UUID
@@ -271,9 +276,9 @@ class IngestionRepository(private val context: Context) {
 
     private fun persistParsedSignal(signal: ParsedSignal) {
         val now = IdrAndWib.nowIsoUtc()
-        val cycle = db.getActiveCycle()
+        val ledger = db.getLedgerConfig()
 
-        if (cycle == null) {
+        if (ledger == null) {
             db.insertSignalLog(
                 HandlerSignalLog(
                     id = UUID.randomUUID().toString(),
@@ -282,7 +287,7 @@ class IngestionRepository(private val context: Context) {
                     outcome = signal.kind.value,
                     amount = signal.amount,
                     merchant = signal.merchant,
-                    reason = "Belum ada siklus aktif",
+                    reason = "Ledger belum diinisialisasi",
                     rawSummary = signal.rawSummary,
                     rawPayload = signal.rawPayload,
                     linkedEntryId = null,
@@ -296,39 +301,24 @@ class IngestionRepository(private val context: Context) {
         val handler = HandlerRegistry.findById(signal.handlerId)
         val incomingRole = handler?.role ?: app.uangmu.android.domain.HandlerRole.PRIMARY_ACCOUNT
         val incomingAliases = handler?.partnerRailAliases.orEmpty()
-        val existing = db.listCycleEntriesWithEvidences(cycle.id)
-        val match = Reconciler.findMatchingEntry(
-            cycleId = cycle.id,
+        val existing = db.listReconciliationCandidateEntries(
+            aroundIso = signal.occurredAt,
+            windowDays = Reconciler.CONTINUOUS_WINDOW_DAYS,
+            externalTxId = signal.externalTxId
+        )
+        val exclusions = db.listReconciliationExclusions()
+        val decision = Reconciler.findMatchingEntry(
             signal = signal,
             existingEntries = existing,
             incomingRole = incomingRole,
-            incomingPartnerAliases = incomingAliases
+            incomingPartnerAliases = incomingAliases,
+            exclusions = exclusions
         )
 
-        if (match == null && incomingRole == app.uangmu.android.domain.HandlerRole.ENRICHMENT_ONLY) {
-            db.insertSignalLog(
-                HandlerSignalLog(
-                    id = UUID.randomUUID().toString(),
-                    handlerId = signal.handlerId,
-                    channel = signal.channel,
-                    outcome = "unmatched_enrichment",
-                    amount = signal.amount,
-                    merchant = signal.merchant,
-                    reason = "Struk pengaya belum cocok dengan transaksi aktif",
-                    rawSummary = signal.rawSummary,
-                    rawPayload = signal.rawPayload,
-                    linkedEntryId = null,
-                    occurredAt = signal.occurredAt,
-                    createdAt = now
-                )
-            )
-            return
-        }
-
-        if (match != null) {
+        if (decision is ReconcileDecision.AutoMerge) {
             val evidence = EntryEvidence(
                 id = UUID.randomUUID().toString(),
-                entryId = match.entry.id,
+                entryId = decision.entry.id,
                 handlerId = signal.handlerId,
                 channel = signal.channel,
                 externalTxId = signal.externalTxId,
@@ -341,7 +331,7 @@ class IngestionRepository(private val context: Context) {
                 archetypeId = signal.archetypeId.takeIf { it.isNotBlank() },
                 claims = signal.claims
             )
-            db.attachEvidenceAndReproject(match.entry.id, evidence)
+            db.attachEvidenceAndReproject(decision.entry.id, evidence)
             db.insertSignalLog(
                 HandlerSignalLog(
                     id = UUID.randomUUID().toString(),
@@ -350,10 +340,35 @@ class IngestionRepository(private val context: Context) {
                     outcome = signal.kind.value,
                     amount = signal.amount,
                     merchant = signal.merchant,
-                    reason = "Digabungkan ke entri yang ada (${match.reason})",
+                    reason = "Digabungkan ke entri yang ada (${decision.reason})",
                     rawSummary = signal.rawSummary,
                     rawPayload = signal.rawPayload,
-                    linkedEntryId = match.entry.id,
+                    linkedEntryId = decision.entry.id,
+                    occurredAt = signal.occurredAt,
+                    createdAt = now
+                )
+            )
+            return
+        }
+
+        if (incomingRole == app.uangmu.android.domain.HandlerRole.ENRICHMENT_ONLY) {
+            val reasonText = if (decision is ReconcileDecision.SuggestMerge) {
+                "Beberapa kandidat cocok (${decision.candidates.size}, ${decision.reason})"
+            } else {
+                "Struk pengaya belum cocok dengan transaksi aktif"
+            }
+            db.insertSignalLog(
+                HandlerSignalLog(
+                    id = UUID.randomUUID().toString(),
+                    handlerId = signal.handlerId,
+                    channel = signal.channel,
+                    outcome = "unmatched_enrichment",
+                    amount = signal.amount,
+                    merchant = signal.merchant,
+                    reason = reasonText,
+                    rawSummary = signal.rawSummary,
+                    rawPayload = signal.rawPayload,
+                    linkedEntryId = null,
                     occurredAt = signal.occurredAt,
                     createdAt = now
                 )
@@ -379,7 +394,6 @@ class IngestionRepository(private val context: Context) {
         )
         val baseEntry = UangmuEntry(
             id = entryId,
-            cycleId = cycle.id,
             handlerId = signal.handlerId,
             direction = signal.direction,
             kind = signal.kind,
@@ -400,6 +414,9 @@ class IngestionRepository(private val context: Context) {
         val projectedEntry = EntryProjector.project(baseEntry, listOf(evidence))
         db.insertEntry(projectedEntry)
         db.insertEvidence(evidence)
+        val suggestNote = if (decision is ReconcileDecision.SuggestMerge) {
+            "Perlu ditinjau gabung manual (${decision.candidates.size} kandidat, ${decision.reason})"
+        } else null
         db.insertSignalLog(
             HandlerSignalLog(
                 id = UUID.randomUUID().toString(),
@@ -408,7 +425,7 @@ class IngestionRepository(private val context: Context) {
                 outcome = signal.kind.value,
                 amount = signal.amount,
                 merchant = signal.merchant,
-                reason = null,
+                reason = suggestNote,
                 rawSummary = signal.rawSummary,
                 rawPayload = signal.rawPayload,
                 linkedEntryId = entryId,
@@ -417,8 +434,26 @@ class IngestionRepository(private val context: Context) {
             )
         )
         if (projectedEntry.kind == TransactionKind.EXPENSE) {
-            maybePostRealityCheck(cycle.id, signal)
+            maybePostRealityCheck(signal)
         }
+    }
+
+    fun recordBalanceCheckpoint(
+        expected: BalanceReconciliation.ExpectedBalanceBreakdown,
+        actualPhysicalCash: Long,
+        resolutionKind: BalanceResolutionKind,
+        breakdown: List<WalletBreakdownItem> = emptyList(),
+        note: String? = null
+    ): BalanceCheckpoint {
+        val cp = db.recordBalanceCheckpoint(
+            expected = expected,
+            actualPhysicalCash = actualPhysicalCash,
+            resolutionKind = resolutionKind,
+            breakdown = breakdown,
+            note = note
+        )
+        safeRefreshWidget()
+        return cp
     }
 
     fun recordManualEntry(
@@ -428,7 +463,7 @@ class IngestionRepository(private val context: Context) {
         note: String?,
         incomeDisposition: IncomeDisposition = IncomeDisposition.CYCLE_TOPUP
     ) {
-        val cycle = db.getActiveCycle() ?: return
+        if (db.getLedgerConfig() == null) return
         val now = IdrAndWib.nowIsoUtc()
         val entryId = UUID.randomUUID().toString()
         val (direction, defaultLabel, archetypeId, effectiveDisposition) = when (kind) {
@@ -478,7 +513,6 @@ class IngestionRepository(private val context: Context) {
         )
         val entry = UangmuEntry(
             id = entryId,
-            cycleId = cycle.id,
             handlerId = "manual",
             direction = direction,
             kind = kind,
@@ -560,30 +594,40 @@ class IngestionRepository(private val context: Context) {
         )
     }
 
-    private fun maybePostRealityCheck(cycleId: String, signal: ParsedSignal) {
+    private fun maybePostRealityCheck(signal: ParsedSignal) {
         if (!isRealityCheckEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val cycle = db.getActiveCycle() ?: return
-        if (cycle.id != cycleId) return
-        val entries = db.listCycleEntriesWithEvidences(cycle.id)
-        val payables = db.listCyclePayables(cycle.id)
-        val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries, payables = payables)
+        val ledger = db.getLedgerConfig() ?: return
+        val paceHistory = db.listPaceHistory()
+        if (paceHistory.isEmpty()) return
+        val entries = db.listAllEntriesWithEvidences()
+        val payables = db.listAllPayables()
+        val checkpoints = db.listBalanceCheckpoints()
+        val snap = RunwayEngine.computeRunwaySnapshot(
+            ledger = ledger,
+            paceHistory = paceHistory,
+            entries = entries,
+            payables = payables,
+            checkpoints = checkpoints
+        )
 
         ensureNotificationChannel()
         val title = "${IdrAndWib.formatIdr(signal.amount)} tercatat · ${signal.merchant}"
         val body = when {
             snap.deficitBeyondTotal > 0L ->
-                "Total pengeluaran melebihi dana sebesar ${IdrAndWib.formatIdr(snap.deficitBeyondTotal)}."
+                "Saldo tercatat minus ${IdrAndWib.formatIdr(snap.deficitBeyondTotal)}."
+            snap.isOpenRunwayMode ->
+                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Daya bertahan: ${snap.runwayDays} hari."
             snap.todayFutureAllowanceHit > 0L ->
                 "Lewat batas hari ini — jatah besok turun jadi ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
             snap.todayAbsorbedBySavings > 0L ->
-                "Lewat ${IdrAndWib.formatIdr(snap.todayAbsorbedBySavings)} hari ini, diserap dari tabungan (sisa ${IdrAndWib.formatIdr(snap.remainingSavingsTarget)}). Jatah besok tetap ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+                "Lewat ${IdrAndWib.formatIdr(snap.todayAbsorbedBySavings)} hari ini, diserap buffer (sisa ${IdrAndWib.formatIdr(snap.surplusBuffer)}). Jatah besok tetap ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
             else ->
-                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Besok → ${IdrAndWib.formatWibDateLabel(snap.targetDateKey, snap.todayDateKey)}: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
+                "Sisa hari ini ${IdrAndWib.formatIdr(snap.safeToSpendToday)}. Besok → ${IdrAndWib.formatWibDateLabel(snap.targetDateKey!!, snap.todayDateKey)}: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari."
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)

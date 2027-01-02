@@ -30,6 +30,28 @@ object LogExporter {
     private fun jsonStr(value: String?): String =
         if (value == null) "null" else "\"${escapeJson(value)}\""
 
+    private fun appendSignalLogJson(sb: StringBuilder, log: HandlerSignalLog, indent: String) {
+        val inner = "$indent  "
+        sb.append(indent).append("{\n")
+        sb.append(inner).append("\"id\": ").append(jsonStr(log.id)).append(",\n")
+        sb.append(inner).append("\"handlerId\": ").append(jsonStr(log.handlerId)).append(",\n")
+        sb.append(inner).append("\"channel\": ").append(jsonStr(log.channel.value)).append(",\n")
+        sb.append(inner).append("\"outcome\": ").append(jsonStr(log.outcome)).append(",\n")
+        sb.append(inner).append("\"amount\": ").append(log.amount?.toString() ?: "null").append(",\n")
+        sb.append(inner).append("\"merchant\": ").append(jsonStr(log.merchant)).append(",\n")
+        sb.append(inner).append("\"reason\": ").append(jsonStr(log.reason)).append(",\n")
+        sb.append(inner).append("\"rawSummary\": ").append(jsonStr(log.rawSummary)).append(",\n")
+        sb.append(inner).append("\"rawPayload\": ").append(jsonStr(log.rawPayload)).append(",\n")
+        sb.append(inner).append("\"linkedEntryId\": ").append(jsonStr(log.linkedEntryId)).append(",\n")
+        sb.append(inner).append("\"occurredAt\": ").append(jsonStr(log.occurredAt)).append(",\n")
+        sb.append(inner).append("\"createdAt\": ").append(jsonStr(log.createdAt)).append("\n")
+        sb.append(indent).append("}")
+    }
+
+    fun buildSingleSignalSpecimenJson(log: HandlerSignalLog): String = buildString {
+        appendSignalLogJson(this, log, "")
+    }
+
     fun buildDebugExportJson(
         health: ListenerHealthSnapshot,
         signalLogs: List<HandlerSignalLog>,
@@ -55,20 +77,8 @@ object LogExporter {
         append("  \"signalLogs\": [")
         if (signalLogs.isNotEmpty()) append("\n")
         signalLogs.forEachIndexed { idx, log ->
-            append("    {\n")
-            append("      \"id\": ").append(jsonStr(log.id)).append(",\n")
-            append("      \"handlerId\": ").append(jsonStr(log.handlerId)).append(",\n")
-            append("      \"channel\": ").append(jsonStr(log.channel.value)).append(",\n")
-            append("      \"outcome\": ").append(jsonStr(log.outcome)).append(",\n")
-            append("      \"amount\": ").append(log.amount?.toString() ?: "null").append(",\n")
-            append("      \"merchant\": ").append(jsonStr(log.merchant)).append(",\n")
-            append("      \"reason\": ").append(jsonStr(log.reason)).append(",\n")
-            append("      \"rawSummary\": ").append(jsonStr(log.rawSummary)).append(",\n")
-            append("      \"rawPayload\": ").append(jsonStr(log.rawPayload)).append(",\n")
-            append("      \"linkedEntryId\": ").append(jsonStr(log.linkedEntryId)).append(",\n")
-            append("      \"occurredAt\": ").append(jsonStr(log.occurredAt)).append(",\n")
-            append("      \"createdAt\": ").append(jsonStr(log.createdAt)).append("\n")
-            append("    }").append(if (idx < signalLogs.lastIndex) "," else "").append("\n")
+            appendSignalLogJson(this, log, "    ")
+            append(if (idx < signalLogs.lastIndex) "," else "").append("\n")
         }
         append(if (signalLogs.isNotEmpty()) "  ],\n" else "],\n")
         append("  \"diagnosticLogs\": [")

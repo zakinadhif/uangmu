@@ -264,7 +264,27 @@ object EntryProjector {
         val amount = bestAmount?.value ?: base.amount
         val whatPriority = bestWhat?.priority ?: base.whatPriority
         val kind = bestKind?.value?.let(TransactionKind::fromValue) ?: base.kind
-        val direction = bestDirection?.value?.let(TransactionDirection::fromValue) ?: base.direction
+        val rawDirection = bestDirection?.value?.let(TransactionDirection::fromValue) ?: base.direction
+        val direction = if (
+            kind == TransactionKind.TRANSFER &&
+            bestDirection?.priority != FieldPriority.USER_EXPLICIT
+        ) {
+            val nonManualDirClaims = resolved.mapNotNull { (ev, c) ->
+                if (ev.channel != EvidenceChannel.MANUAL) {
+                    c.direction?.value?.let { ev.handlerId to TransactionDirection.fromValue(it) }
+                } else null
+            }
+            val distinctHandlers = nonManualDirClaims.map { it.first }.toSet()
+            val hasOut = nonManualDirClaims.any { it.second == TransactionDirection.OUT }
+            val hasIn = nonManualDirClaims.any { it.second == TransactionDirection.IN }
+            if (distinctHandlers.size >= 2 && hasOut && hasIn) {
+                TransactionDirection.OUT
+            } else {
+                rawDirection
+            }
+        } else {
+            rawDirection
+        }
 
         return base.copy(
             direction = direction,

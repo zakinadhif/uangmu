@@ -4,8 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import app.uangmu.android.domain.BalanceCheckpoint
+import app.uangmu.android.domain.BalanceReconciliation
+import app.uangmu.android.domain.BalanceResolutionKind
 import app.uangmu.android.domain.ClaimsCodec
-import app.uangmu.android.domain.CycleConfig
 import app.uangmu.android.domain.DiagnosticLogEntry
 import app.uangmu.android.domain.EntryEvidence
 import app.uangmu.android.domain.EntryProjector
@@ -17,15 +19,20 @@ import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.IncomeDisposition
+import app.uangmu.android.domain.LedgerConfig
+import app.uangmu.android.domain.PaceSetting
 import app.uangmu.android.domain.PayableOrigin
 import app.uangmu.android.domain.PayableRecord
 import app.uangmu.android.domain.PayableStatus
+import app.uangmu.android.domain.RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
+import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
 import app.uangmu.android.domain.UangmuEntry
+import app.uangmu.android.domain.WalletBreakdownItem
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,7 +96,7 @@ class UangmuDatabase private constructor(context: Context) :
             """
             CREATE TABLE IF NOT EXISTS "spending_entries" (
                 "id" TEXT PRIMARY KEY NOT NULL,
-                "cycle_id" TEXT NOT NULL,
+                "cycle_id" TEXT NOT NULL DEFAULT 'continuous',
                 "handler_id" TEXT NOT NULL,
                 "direction" TEXT NOT NULL,
                 "kind" TEXT NOT NULL,
@@ -209,6 +216,252 @@ class UangmuDatabase private constructor(context: Context) :
         )
         createReceivablesTables(db)
         createPayablesTables(db)
+        createContinuousLedgerTables(db)
+    }
+
+    private fun createContinuousLedgerTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "ledger_config" (
+                "id" INTEGER PRIMARY KEY CHECK ("id" = 1),
+                "initial_liquid_funds" INTEGER NOT NULL,
+                "initialized_at" TEXT NOT NULL,
+                "initialized_date_key" TEXT NOT NULL,
+                "wallet_labels_json" TEXT
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "pace_history" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "effective_date_key" TEXT NOT NULL,
+                "daily_target" INTEGER NOT NULL,
+                "target_date_key" TEXT,
+                "protected_reserve" INTEGER NOT NULL DEFAULT 0,
+                "created_at" TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_pace_history_effective"
+            ON "pace_history" ("effective_date_key" DESC, "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "balance_checkpoints" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "reconciled_at" TEXT NOT NULL,
+                "reconciled_date_key" TEXT NOT NULL,
+                "expected_owned_funds" INTEGER NOT NULL,
+                "active_debt_at_time" INTEGER NOT NULL,
+                "unassigned_income_at_time" INTEGER NOT NULL,
+                "expected_physical_cash" INTEGER NOT NULL,
+                "actual_physical_cash" INTEGER NOT NULL,
+                "delta" INTEGER NOT NULL,
+                "resolution_kind" TEXT NOT NULL,
+                "adjustment_entry_id" TEXT,
+                "breakdown_json" TEXT,
+                "note" TEXT,
+                FOREIGN KEY ("adjustment_entry_id") REFERENCES "spending_entries"("id") ON DELETE SET NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_balance_checkpoints_at"
+            ON "balance_checkpoints" ("reconciled_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS "reconciliation_exclusions" (
+                "id" TEXT PRIMARY KEY NOT NULL,
+                "key_low" TEXT NOT NULL,
+                "key_high" TEXT NOT NULL,
+                "created_at" TEXT NOT NULL,
+                UNIQUE("key_low", "key_high")
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_entries_global_date"
+            ON "spending_entries" ("occurred_date_key" DESC, "occurred_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_entries_external_tx"
+            ON "spending_entries" ("external_tx_id")
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_receivables_global_status"
+            ON "receivables" ("status", "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_payables_global_status"
+            ON "payables" ("status", "created_at" DESC)
+            """.trimIndent()
+        )
+    }
+
+    private fun tableExists(db: SQLiteDatabase, tableName: String): Boolean {
+        db.rawQuery(
+            """SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1""",
+            arrayOf(tableName)
+        ).use { c -> return c.moveToFirst() }
+    }
+
+    private fun migrateV8CyclesToContinuousLedger(db: SQLiteDatabase) {
+        if (!tableExists(db, "cycles")) return
+        var alreadyInitialized = false
+        db.rawQuery("""SELECT COUNT(*) FROM "ledger_config"""", null).use { c ->
+            if (c.moveToFirst()) alreadyInitialized = c.getLong(0) > 0L
+        }
+        if (alreadyInitialized) return
+
+        var activeCycleId: String? = null
+        var startDateKey = ""
+        var targetDateKey = ""
+        var totalFunds = 0L
+        var savingsTarget = 0L
+        var storedDailyTarget = 0L
+        var createdAt = ""
+
+        db.rawQuery(
+            """SELECT * FROM "cycles" WHERE "is_active" = 1 ORDER BY "created_at" DESC LIMIT 1""",
+            null
+        ).use { c ->
+            if (!c.moveToFirst()) return
+            activeCycleId = c.getString(c.getColumnIndexOrThrow("id"))
+            startDateKey = c.getString(c.getColumnIndexOrThrow("start_date_key"))
+            targetDateKey = c.getString(c.getColumnIndexOrThrow("payday_date_key"))
+            totalFunds = c.getLong(c.getColumnIndexOrThrow("total_funds"))
+            savingsTarget = c.getLong(c.getColumnIndexOrThrow("savings_target"))
+            val dailyIdx = c.getColumnIndex("daily_target")
+            if (dailyIdx >= 0 && !c.isNull(dailyIdx)) storedDailyTarget = c.getLong(dailyIdx)
+            createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
+        }
+        val activeId = activeCycleId ?: return
+
+        val totalDays = max(1, IdrAndWib.diffWibDays(startDateKey, targetDateKey))
+        val effectiveDailyTarget = if (storedDailyTarget > 0L) {
+            storedDailyTarget
+        } else {
+            max(0L, ((totalFunds - savingsTarget).toDouble() / totalDays.toDouble()).roundToLong())
+        }
+
+        // Compute net impact of rows belonging to inactive legacy cycles so F_owned matches active cycle balance exactly
+        val lentSettledByEntry = mutableMapOf<String, Long>()
+        if (tableExists(db, "receivables")) {
+            db.rawQuery(
+                """SELECT "entry_id", SUM("amount_settled") FROM "receivables" WHERE "cycle_id" != ? GROUP BY "entry_id"""",
+                arrayOf(activeId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    lentSettledByEntry[c.getString(0)] = c.getLong(1)
+                }
+            }
+        }
+        val debtRepaidByEntry = mutableMapOf<String, Long>()
+        if (tableExists(db, "payable_settlements")) {
+            db.rawQuery(
+                """SELECT "expense_entry_id", SUM("amount") FROM "payable_settlements" WHERE "expense_entry_id" IS NOT NULL GROUP BY "expense_entry_id"""",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    if (!id.isNullOrBlank()) debtRepaidByEntry[id] = c.getLong(1)
+                }
+            }
+        }
+
+        var inactiveInflows = 0L
+        var inactiveOutflows = 0L
+        db.rawQuery(
+            """SELECT "id", "kind", "status", "amount", "income_disposition" FROM "spending_entries" WHERE "cycle_id" != ?""",
+            arrayOf(activeId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val eId = c.getString(0)
+                val kind = c.getString(1)
+                val status = c.getString(2)
+                val amount = c.getLong(3)
+                val disp = if (c.isNull(4)) IncomeDisposition.UNASSIGNED.value else c.getString(4)
+                if (status != EntryStatus.ACTIVE.value) continue
+                when (kind) {
+                    TransactionKind.INCOME.value -> {
+                        if (disp == IncomeDisposition.CYCLE_TOPUP.value) inactiveInflows += amount
+                    }
+                    TransactionKind.EXPENSE.value -> {
+                        val lent = lentSettledByEntry[eId] ?: 0L
+                        val debt = debtRepaidByEntry[eId] ?: 0L
+                        inactiveOutflows += max(0L, amount - lent - debt)
+                    }
+                }
+            }
+        }
+        if (tableExists(db, "payables")) {
+            db.rawQuery(
+                """SELECT SUM("amount_total") FROM "payables" WHERE "cycle_id" != ? AND "origin" = ?""",
+                arrayOf(activeId, PayableOrigin.DITALANGIN.value)
+            ).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) inactiveOutflows += c.getLong(0)
+            }
+        }
+
+        val inactiveNetImpact = inactiveInflows - inactiveOutflows
+        val seed = BalanceReconciliation.computeV8ToV9Seed(
+            activeCycleTotalFunds = totalFunds,
+            activeCycleCreatedAt = createdAt,
+            activeCycleStartDateKey = startDateKey,
+            inactiveCyclesNetImpact = inactiveNetImpact
+        )
+
+        val ledgerCv = ContentValues().apply {
+            put("id", 1)
+            put("initial_liquid_funds", seed.initialLiquidFunds)
+            put("initialized_at", seed.initializedAt)
+            put("initialized_date_key", seed.initializedDateKey)
+            put("wallet_labels_json", "[]")
+        }
+        db.insertOrThrow("ledger_config", null, ledgerCv)
+
+        val paceCv = ContentValues().apply {
+            put("id", UUID.randomUUID().toString())
+            put("effective_date_key", startDateKey)
+            put("daily_target", effectiveDailyTarget)
+            put("target_date_key", targetDateKey)
+            put("protected_reserve", 0L)
+            put("created_at", createdAt)
+        }
+        db.insertOrThrow("pace_history", null, paceCv)
+
+        if (seed.scopeCorrectionDelta != 0L) {
+            val cpCv = ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("reconciled_at", createdAt)
+                put("reconciled_date_key", startDateKey)
+                put("expected_owned_funds", totalFunds - seed.scopeCorrectionDelta)
+                put("active_debt_at_time", 0L)
+                put("unassigned_income_at_time", 0L)
+                put("expected_physical_cash", totalFunds - seed.scopeCorrectionDelta)
+                put("actual_physical_cash", totalFunds)
+                put("delta", seed.scopeCorrectionDelta)
+                put("resolution_kind", BalanceResolutionKind.SCOPE_CORRECTION.value)
+                putNull("adjustment_entry_id")
+                put("breakdown_json", "[]")
+                put("note", "Migrasi saldo dari siklus sebelumnya")
+            }
+            db.insertOrThrow("balance_checkpoints", null, cpCv)
+        }
     }
 
     private fun createPayablesTables(db: SQLiteDatabase) {
@@ -216,7 +469,7 @@ class UangmuDatabase private constructor(context: Context) :
             """
             CREATE TABLE IF NOT EXISTS "payables" (
                 "id" TEXT PRIMARY KEY NOT NULL,
-                "cycle_id" TEXT NOT NULL,
+                "cycle_id" TEXT NOT NULL DEFAULT 'continuous',
                 "entry_id" TEXT,
                 "counterparty" TEXT NOT NULL,
                 "origin" TEXT NOT NULL DEFAULT 'ditalangin',
@@ -275,7 +528,7 @@ class UangmuDatabase private constructor(context: Context) :
             """
             CREATE TABLE IF NOT EXISTS "receivables" (
                 "id" TEXT PRIMARY KEY NOT NULL,
-                "cycle_id" TEXT NOT NULL,
+                "cycle_id" TEXT NOT NULL DEFAULT 'continuous',
                 "entry_id" TEXT NOT NULL,
                 "counterparty" TEXT NOT NULL,
                 "amount_total" INTEGER NOT NULL,
@@ -372,6 +625,10 @@ class UangmuDatabase private constructor(context: Context) :
         if (oldVersion < 8) {
             createPayablesTables(db)
         }
+        if (oldVersion < 9) {
+            createContinuousLedgerTables(db)
+            migrateV8CyclesToContinuousLedger(db)
+        }
     }
 
     fun hasProcessedEmail(messageId: String): Boolean {
@@ -439,92 +696,361 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
-    fun getActiveCycle(): CycleConfig? {
+    fun getLedgerConfig(): LedgerConfig? {
         readableDatabase.rawQuery(
-            """SELECT * FROM "cycles" WHERE "is_active" = 1 ORDER BY "created_at" DESC LIMIT 1""",
+            """SELECT * FROM "ledger_config" WHERE "id" = 1 LIMIT 1""",
             null
         ).use { c ->
             if (!c.moveToFirst()) return null
-            val startDateKey = c.getString(c.getColumnIndexOrThrow("start_date_key"))
-            val targetDateKey = c.getString(c.getColumnIndexOrThrow("payday_date_key"))
-            val totalFunds = c.getLong(c.getColumnIndexOrThrow("total_funds"))
-            val savingsTarget = c.getLong(c.getColumnIndexOrThrow("savings_target"))
-            val dailyTargetIdx = c.getColumnIndex("daily_target")
-            val storedDailyTarget = if (dailyTargetIdx >= 0 && !c.isNull(dailyTargetIdx)) {
-                c.getLong(dailyTargetIdx)
-            } else 0L
-            val totalDays = max(1, IdrAndWib.diffWibDays(startDateKey, targetDateKey))
-            val effectiveDailyTarget = if (storedDailyTarget > 0L) {
-                storedDailyTarget
-            } else {
-                max(0L, ((totalFunds - savingsTarget).toDouble() / totalDays.toDouble()).roundToLong())
-            }
-            return CycleConfig(
-                id = c.getString(c.getColumnIndexOrThrow("id")),
-                startDateKey = startDateKey,
-                targetDateKey = targetDateKey,
-                totalFunds = totalFunds,
-                dailyTarget = effectiveDailyTarget,
-                savingsTarget = savingsTarget,
-                isActive = c.getInt(c.getColumnIndexOrThrow("is_active")) == 1,
-                createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
-                updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
+            val labelsIdx = c.getColumnIndex("wallet_labels_json")
+            val labelsJson = if (labelsIdx >= 0 && !c.isNull(labelsIdx)) c.getString(labelsIdx) else null
+            return LedgerConfig(
+                initialLiquidFunds = c.getLong(c.getColumnIndexOrThrow("initial_liquid_funds")),
+                initializedAt = c.getString(c.getColumnIndexOrThrow("initialized_at")),
+                initializedDateKey = c.getString(c.getColumnIndexOrThrow("initialized_date_key")),
+                walletLabels = BalanceReconciliation.decodeWalletLabels(labelsJson)
             )
         }
     }
 
-    fun createActiveCycle(
-        id: String,
-        startDateKey: String,
-        targetDateKey: String,
-        totalFunds: Long,
+    fun initializeLedger(
+        initialLiquidFunds: Long,
         dailyTarget: Long,
-        savingsTarget: Long
-    ): CycleConfig {
+        targetDateKey: String?,
+        protectedReserve: Long = 0L,
+        walletLabels: List<String> = emptyList(),
+        todayDateKey: String = IdrAndWib.getWibDateKey()
+    ): LedgerConfig {
         val now = IdrAndWib.nowIsoUtc()
+        val cleanLabels = walletLabels.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val deactivate = ContentValues().apply {
-                put("is_active", 0)
-                put("updated_at", now)
+            val ledgerCv = ContentValues().apply {
+                put("id", 1)
+                put("initial_liquid_funds", initialLiquidFunds)
+                put("initialized_at", now)
+                put("initialized_date_key", todayDateKey)
+                put("wallet_labels_json", BalanceReconciliation.encodeWalletLabels(cleanLabels))
             }
-            db.update("cycles", deactivate, null, null)
-            val cv = ContentValues().apply {
-                put("id", id)
-                put("start_date_key", startDateKey)
-                put("payday_date_key", targetDateKey)
-                put("total_funds", totalFunds)
+            db.insertWithOnConflict("ledger_config", null, ledgerCv, SQLiteDatabase.CONFLICT_REPLACE)
+
+            val paceCv = ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("effective_date_key", todayDateKey)
                 put("daily_target", dailyTarget)
-                put("savings_target", savingsTarget)
-                put("is_active", 1)
+                if (targetDateKey.isNullOrBlank()) putNull("target_date_key") else put("target_date_key", targetDateKey.trim())
+                put("protected_reserve", max(0L, protectedReserve))
                 put("created_at", now)
-                put("updated_at", now)
             }
-            db.insertOrThrow("cycles", null, cv)
+            db.insertOrThrow("pace_history", null, paceCv)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         bumpVersion()
-        return CycleConfig(id, startDateKey, targetDateKey, totalFunds, dailyTarget, savingsTarget, true, now, now)
+        return LedgerConfig(initialLiquidFunds, now, todayDateKey, cleanLabels)
     }
 
-    fun updateCycle(
-        cycleId: String,
-        targetDateKey: String,
-        totalFunds: Long,
-        dailyTarget: Long,
-        savingsTarget: Long
-    ) {
+    fun updateWalletLabels(labels: List<String>) {
+        val cleanLabels = labels.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val cv = ContentValues().apply {
-            put("payday_date_key", targetDateKey)
-            put("total_funds", totalFunds)
-            put("daily_target", dailyTarget)
-            put("savings_target", savingsTarget)
-            put("updated_at", IdrAndWib.nowIsoUtc())
+            put("wallet_labels_json", BalanceReconciliation.encodeWalletLabels(cleanLabels))
         }
-        writableDatabase.update("cycles", cv, "id = ?", arrayOf(cycleId))
+        writableDatabase.update("ledger_config", cv, "id = 1", null)
+        bumpVersion()
+    }
+
+    fun listPaceHistory(): List<PaceSetting> {
+        val out = mutableListOf<PaceSetting>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "pace_history" ORDER BY "effective_date_key" ASC, "created_at" ASC""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val targetIdx = c.getColumnIndexOrThrow("target_date_key")
+                val reserveIdx = c.getColumnIndexOrThrow("protected_reserve")
+                out.add(
+                    PaceSetting(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        effectiveDateKey = c.getString(c.getColumnIndexOrThrow("effective_date_key")),
+                        dailyTarget = c.getLong(c.getColumnIndexOrThrow("daily_target")),
+                        targetDateKey = if (c.isNull(targetIdx)) null else c.getString(targetIdx),
+                        protectedReserve = if (c.isNull(reserveIdx)) 0L else c.getLong(reserveIdx),
+                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun appendPaceSetting(
+        effectiveDateKey: String,
+        dailyTarget: Long,
+        targetDateKey: String?,
+        protectedReserve: Long = 0L
+    ): PaceSetting {
+        val now = IdrAndWib.nowIsoUtc()
+        val id = UUID.randomUUID().toString()
+        val cleanTarget = targetDateKey?.trim()?.takeIf { it.isNotEmpty() }
+        val safeReserve = max(0L, protectedReserve)
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("effective_date_key", effectiveDateKey)
+            put("daily_target", max(0L, dailyTarget))
+            if (cleanTarget == null) putNull("target_date_key") else put("target_date_key", cleanTarget)
+            put("protected_reserve", safeReserve)
+            put("created_at", now)
+        }
+        writableDatabase.insertOrThrow("pace_history", null, cv)
+        bumpVersion()
+        return PaceSetting(id, effectiveDateKey, max(0L, dailyTarget), cleanTarget, safeReserve, now)
+    }
+
+    private fun readCheckpointFromCursor(c: android.database.Cursor): BalanceCheckpoint {
+        val adjIdx = c.getColumnIndexOrThrow("adjustment_entry_id")
+        val brkIdx = c.getColumnIndexOrThrow("breakdown_json")
+        val noteIdx = c.getColumnIndexOrThrow("note")
+        return BalanceCheckpoint(
+            id = c.getString(c.getColumnIndexOrThrow("id")),
+            reconciledAt = c.getString(c.getColumnIndexOrThrow("reconciled_at")),
+            reconciledDateKey = c.getString(c.getColumnIndexOrThrow("reconciled_date_key")),
+            expectedOwnedFunds = c.getLong(c.getColumnIndexOrThrow("expected_owned_funds")),
+            activeDebtAtTime = c.getLong(c.getColumnIndexOrThrow("active_debt_at_time")),
+            unassignedIncomeAtTime = c.getLong(c.getColumnIndexOrThrow("unassigned_income_at_time")),
+            expectedPhysicalCash = c.getLong(c.getColumnIndexOrThrow("expected_physical_cash")),
+            actualPhysicalCash = c.getLong(c.getColumnIndexOrThrow("actual_physical_cash")),
+            delta = c.getLong(c.getColumnIndexOrThrow("delta")),
+            resolutionKind = BalanceResolutionKind.fromValue(c.getString(c.getColumnIndexOrThrow("resolution_kind"))),
+            adjustmentEntryId = if (c.isNull(adjIdx)) null else c.getString(adjIdx),
+            breakdown = if (c.isNull(brkIdx)) emptyList() else BalanceReconciliation.decodeBreakdown(c.getString(brkIdx)),
+            note = if (c.isNull(noteIdx)) null else c.getString(noteIdx)
+        )
+    }
+
+    fun listBalanceCheckpoints(limit: Int = 50): List<BalanceCheckpoint> {
+        val out = mutableListOf<BalanceCheckpoint>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "balance_checkpoints" ORDER BY "reconciled_at" DESC LIMIT ?""",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(readCheckpointFromCursor(c))
+        }
+        return out
+    }
+
+    fun getLatestBalanceCheckpoint(): BalanceCheckpoint? {
+        readableDatabase.rawQuery(
+            """SELECT * FROM "balance_checkpoints" ORDER BY "reconciled_at" DESC LIMIT 1""",
+            null
+        ).use { c ->
+            return if (c.moveToFirst()) readCheckpointFromCursor(c) else null
+        }
+    }
+
+    fun recordBalanceCheckpoint(
+        expected: BalanceReconciliation.ExpectedBalanceBreakdown,
+        actualPhysicalCash: Long,
+        resolutionKind: BalanceResolutionKind,
+        breakdown: List<WalletBreakdownItem> = emptyList(),
+        note: String? = null,
+        todayDateKey: String = IdrAndWib.getWibDateKey()
+    ): BalanceCheckpoint {
+        val now = IdrAndWib.nowIsoUtc()
+        val delta = actualPhysicalCash - expected.expectedPhysicalCash
+        val effectiveKind = if (delta == 0L) BalanceResolutionKind.ZERO_DRIFT else resolutionKind
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        val checkpointId = UUID.randomUUID().toString()
+        var adjustmentEntryId: String? = null
+        val nonEmptyLabels = breakdown.map { it.label.trim() }.filter { it.isNotEmpty() }.distinct()
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (effectiveKind == BalanceResolutionKind.DRIFT_ADJUSTMENT && delta != 0L) {
+                val entryId = UUID.randomUUID().toString()
+                adjustmentEntryId = entryId
+                val isExpense = delta < 0L
+                val absAmount = kotlin.math.abs(delta)
+                val direction = if (isExpense) TransactionDirection.OUT else TransactionDirection.IN
+                val kind = if (isExpense) TransactionKind.EXPENSE else TransactionKind.INCOME
+                val disposition = if (isExpense) IncomeDisposition.UNASSIGNED else IncomeDisposition.CYCLE_TOPUP
+                val merchant = "Penyesuaian saldo"
+                val entryNote = cleanNote ?: if (isExpense) {
+                    "Selisih saldo fisik lebih kecil dari catatan"
+                } else {
+                    "Selisih saldo fisik lebih besar dari catatan"
+                }
+                val entryCv = ContentValues().apply {
+                    put("id", entryId)
+                    put("cycle_id", CONTINUOUS_CYCLE_ID)
+                    put("handler_id", "manual")
+                    put("direction", direction.value)
+                    put("kind", kind.value)
+                    put("status", EntryStatus.ACTIVE.value)
+                    put("amount", absAmount)
+                    put("merchant", merchant)
+                    put("occurred_at", now)
+                    put("occurred_date_key", todayDateKey)
+                    putNull("external_tx_id")
+                    put("user_edited", 1)
+                    put("note", entryNote)
+                    putNull("payment_rail")
+                    putNull("source_pocket")
+                    putNull("destination_pocket")
+                    put("what_priority", FieldPriority.USER_EXPLICIT)
+                    put("income_disposition", disposition.value)
+                    put("created_at", now)
+                    put("updated_at", now)
+                }
+                db.insertOrThrow("spending_entries", null, entryCv)
+
+                val claims = EvidenceClaims(
+                    amount = FieldClaim(absAmount, FieldPriority.USER_EXPLICIT),
+                    occurredAt = FieldClaim(now, FieldPriority.NOTIF_TIMESTAMP),
+                    what = FieldClaim(merchant, FieldPriority.USER_EXPLICIT),
+                    note = FieldClaim(entryNote, FieldPriority.USER_EXPLICIT),
+                    kind = FieldClaim(kind.value, FieldPriority.USER_EXPLICIT),
+                    direction = FieldClaim(direction.value, FieldPriority.USER_EXPLICIT)
+                )
+                val ev = EntryEvidence(
+                    id = UUID.randomUUID().toString(),
+                    entryId = entryId,
+                    handlerId = "manual",
+                    channel = EvidenceChannel.MANUAL,
+                    externalTxId = null,
+                    amount = absAmount,
+                    merchant = merchant,
+                    occurredAt = now,
+                    rawSummary = "Rekonsiliasi saldo · ${IdrAndWib.formatIdr(delta, signed = true)}",
+                    rawPayload = ClaimsCodec.encode(claims),
+                    createdAt = now,
+                    archetypeId = RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID,
+                    claims = claims
+                )
+                db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+            }
+
+            val cpCv = ContentValues().apply {
+                put("id", checkpointId)
+                put("reconciled_at", now)
+                put("reconciled_date_key", todayDateKey)
+                put("expected_owned_funds", expected.ownedLiquidFunds)
+                put("active_debt_at_time", expected.activeDebtTotal)
+                put("unassigned_income_at_time", expected.unassignedIncomeTotal)
+                put("expected_physical_cash", expected.expectedPhysicalCash)
+                put("actual_physical_cash", actualPhysicalCash)
+                put("delta", delta)
+                put("resolution_kind", effectiveKind.value)
+                if (adjustmentEntryId == null) putNull("adjustment_entry_id") else put("adjustment_entry_id", adjustmentEntryId)
+                put("breakdown_json", BalanceReconciliation.encodeBreakdown(breakdown))
+                if (cleanNote == null) putNull("note") else put("note", cleanNote)
+            }
+            db.insertOrThrow("balance_checkpoints", null, cpCv)
+
+            if (nonEmptyLabels.isNotEmpty()) {
+                val labelCv = ContentValues().apply {
+                    put("wallet_labels_json", BalanceReconciliation.encodeWalletLabels(nonEmptyLabels))
+                }
+                db.update("ledger_config", labelCv, "id = 1", null)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+        return BalanceCheckpoint(
+            id = checkpointId,
+            reconciledAt = now,
+            reconciledDateKey = todayDateKey,
+            expectedOwnedFunds = expected.ownedLiquidFunds,
+            activeDebtAtTime = expected.activeDebtTotal,
+            unassignedIncomeAtTime = expected.unassignedIncomeTotal,
+            expectedPhysicalCash = expected.expectedPhysicalCash,
+            actualPhysicalCash = actualPhysicalCash,
+            delta = delta,
+            resolutionKind = effectiveKind,
+            adjustmentEntryId = adjustmentEntryId,
+            breakdown = breakdown,
+            note = cleanNote
+        )
+    }
+
+    fun reduceReconciliationAdjustment(
+        adjustmentEntryId: String,
+        reduceByAmount: Long,
+        sourceEntryId: String
+    ) {
+        if (reduceByAmount <= 0L) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var currentAmount = 0L
+            var currentMerchant = "Penyesuaian saldo"
+            var currentOccurredAt = IdrAndWib.nowIsoUtc()
+            var found = false
+            db.rawQuery(
+                """SELECT "amount", "merchant", "occurred_at" FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
+                arrayOf(adjustmentEntryId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    currentAmount = c.getLong(0)
+                    currentMerchant = c.getString(1)
+                    currentOccurredAt = c.getString(2)
+                    found = true
+                }
+            }
+            if (!found) return
+
+            val newAmount = currentAmount - reduceByAmount
+            val now = IdrAndWib.nowIsoUtc()
+            if (newAmount <= 0L) {
+                val cv = ContentValues().apply {
+                    put("status", EntryStatus.DISPUTED.value)
+                    put("updated_at", now)
+                }
+                db.update("spending_entries", cv, "id = ?", arrayOf(adjustmentEntryId))
+            } else {
+                var maxCreatedAt: String? = null
+                db.rawQuery(
+                    """SELECT MAX("created_at") FROM "entry_evidences" WHERE "entry_id" = ?""",
+                    arrayOf(adjustmentEntryId)
+                ).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) maxCreatedAt = c.getString(0)
+                }
+                val safeCreatedAt = if (maxCreatedAt != null && now <= maxCreatedAt!!) {
+                    val prevMs = IdrAndWib.parseIsoToEpochMs(maxCreatedAt!!) ?: System.currentTimeMillis()
+                    IdrAndWib.formatIsoUtc(prevMs + 1L)
+                } else now
+
+                val noteText = "Dikurangi ${IdrAndWib.formatIdr(reduceByAmount)} karena sinyal terlambat ($sourceEntryId)"
+                val sparseClaims = EvidenceClaims(
+                    amount = FieldClaim(newAmount, FieldPriority.USER_EXPLICIT),
+                    note = FieldClaim(noteText, FieldPriority.USER_EXPLICIT)
+                )
+                val ev = EntryEvidence(
+                    id = UUID.randomUUID().toString(),
+                    entryId = adjustmentEntryId,
+                    handlerId = "manual",
+                    channel = EvidenceChannel.MANUAL,
+                    externalTxId = null,
+                    amount = newAmount,
+                    merchant = currentMerchant,
+                    occurredAt = currentOccurredAt,
+                    rawSummary = "Penyesuaian dikurangi · ${IdrAndWib.formatIdr(newAmount)}",
+                    rawPayload = ClaimsCodec.encode(sparseClaims),
+                    createdAt = safeCreatedAt,
+                    archetypeId = "manual.fortification",
+                    claims = sparseClaims
+                )
+                db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+                reprojectEntryInTx(db, adjustmentEntryId)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         bumpVersion()
     }
 
@@ -562,7 +1088,6 @@ class UangmuDatabase private constructor(context: Context) :
         val dispIdx = c.getColumnIndex("income_disposition")
         return UangmuEntry(
             id = c.getString(c.getColumnIndexOrThrow("id")),
-            cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
             handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
             direction = TransactionDirection.fromValue(c.getString(c.getColumnIndexOrThrow("direction"))),
             kind = TransactionKind.fromValue(c.getString(c.getColumnIndexOrThrow("kind"))),
@@ -587,33 +1112,15 @@ class UangmuDatabase private constructor(context: Context) :
         )
     }
 
-    fun listCycleEntriesWithEvidences(cycleId: String): List<UangmuEntry> {
-        val db = readableDatabase
-        val evidencesByEntry = mutableMapOf<String, MutableList<EntryEvidence>>()
-
-        db.rawQuery(
-            """
-            SELECT ev.* FROM "entry_evidences" ev
-            INNER JOIN "spending_entries" e ON e."id" = ev."entry_id"
-            WHERE e."cycle_id" = ?
-            ORDER BY ev."created_at" ASC
-            """.trimIndent(),
-            arrayOf(cycleId)
-        ).use { c ->
-            while (c.moveToNext()) {
-                val ev = readEvidenceFromCursor(c)
-                evidencesByEntry.getOrPut(ev.entryId) { mutableListOf() }.add(ev)
-            }
-        }
-
+    private fun loadEntryEnrichments(db: SQLiteDatabase): Triple<
+        Map<String, Triple<Long, Long, Long>>,
+        Map<String, Long>,
+        Map<String, Long>
+    > {
         val lentTotalsByEntry = mutableMapOf<String, Triple<Long, Long, Long>>()
         db.rawQuery(
-            """
-            SELECT "entry_id", "amount_total", "amount_settled", "status"
-            FROM "receivables"
-            WHERE "cycle_id" = ?
-            """.trimIndent(),
-            arrayOf(cycleId)
+            """SELECT "entry_id", "amount_total", "amount_settled", "status" FROM "receivables"""",
+            null
         ).use { c ->
             while (c.moveToNext()) {
                 val eId = c.getString(0)
@@ -661,11 +1168,26 @@ class UangmuDatabase private constructor(context: Context) :
                 }
             }
         }
+        return Triple(lentTotalsByEntry, settledOutByIncomeEntry, debtRepaidByExpenseEntry)
+    }
 
+    fun listAllEntriesWithEvidences(): List<UangmuEntry> {
+        val db = readableDatabase
+        val evidencesByEntry = mutableMapOf<String, MutableList<EntryEvidence>>()
+        db.rawQuery(
+            """SELECT * FROM "entry_evidences" ORDER BY "created_at" ASC""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val ev = readEvidenceFromCursor(c)
+                evidencesByEntry.getOrPut(ev.entryId) { mutableListOf() }.add(ev)
+            }
+        }
+        val (lentTotalsByEntry, settledOutByIncomeEntry, debtRepaidByExpenseEntry) = loadEntryEnrichments(db)
         val entries = mutableListOf<UangmuEntry>()
         db.rawQuery(
-            """SELECT * FROM "spending_entries" WHERE "cycle_id" = ? ORDER BY "occurred_at" DESC""",
-            arrayOf(cycleId)
+            """SELECT * FROM "spending_entries" ORDER BY "occurred_at" DESC""",
+            null
         ).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(c.getColumnIndexOrThrow("id"))
@@ -684,10 +1206,74 @@ class UangmuDatabase private constructor(context: Context) :
         return entries
     }
 
+    fun listReconciliationCandidateEntries(
+        aroundIso: String,
+        windowDays: Int = Reconciler.CONTINUOUS_WINDOW_DAYS,
+        externalTxId: String? = null
+    ): List<UangmuEntry> {
+        val db = readableDatabase
+        val centerKey = IdrAndWib.getWibDateKey(aroundIso)
+        val startKey = IdrAndWib.addWibDays(centerKey, -windowDays)
+        val endKey = IdrAndWib.addWibDays(centerKey, windowDays)
+        val cleanRef = externalTxId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val entryIds = linkedSetOf<String>()
+        if (cleanRef != null) {
+            db.rawQuery(
+                """
+                SELECT "id" FROM "spending_entries"
+                WHERE ("occurred_date_key" >= ? AND "occurred_date_key" <= ?)
+                   OR LOWER("external_tx_id") = LOWER(?)
+                UNION
+                SELECT DISTINCT "entry_id" FROM "entry_evidences"
+                WHERE LOWER("external_tx_id") = LOWER(?)
+                """.trimIndent(),
+                arrayOf(startKey, endKey, cleanRef, cleanRef)
+            ).use { c ->
+                while (c.moveToNext()) entryIds.add(c.getString(0))
+            }
+        } else {
+            db.rawQuery(
+                """
+                SELECT "id" FROM "spending_entries"
+                WHERE "occurred_date_key" >= ? AND "occurred_date_key" <= ?
+                """.trimIndent(),
+                arrayOf(startKey, endKey)
+            ).use { c ->
+                while (c.moveToNext()) entryIds.add(c.getString(0))
+            }
+        }
+        if (entryIds.isEmpty()) return emptyList()
+
+        val placeholders = entryIds.joinToString(",") { "?" }
+        val args = entryIds.toTypedArray()
+        val evidencesByEntry = mutableMapOf<String, MutableList<EntryEvidence>>()
+        db.rawQuery(
+            """SELECT * FROM "entry_evidences" WHERE "entry_id" IN ($placeholders) ORDER BY "created_at" ASC""",
+            args
+        ).use { c ->
+            while (c.moveToNext()) {
+                val ev = readEvidenceFromCursor(c)
+                evidencesByEntry.getOrPut(ev.entryId) { mutableListOf() }.add(ev)
+            }
+        }
+        val entries = mutableListOf<UangmuEntry>()
+        db.rawQuery(
+            """SELECT * FROM "spending_entries" WHERE "id" IN ($placeholders) ORDER BY "occurred_at" DESC""",
+            args
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(c.getColumnIndexOrThrow("id"))
+                entries.add(readEntryFromCursor(c, evidencesByEntry[id].orEmpty()))
+            }
+        }
+        return entries
+    }
+
     fun insertEntry(entry: UangmuEntry) {
         val cv = ContentValues().apply {
             put("id", entry.id)
-            put("cycle_id", entry.cycleId)
+            put("cycle_id", CONTINUOUS_CYCLE_ID)
             put("handler_id", entry.handlerId)
             put("direction", entry.direction.value)
             put("kind", entry.kind.value)
@@ -1093,23 +1679,31 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
+    fun listReconciliationExclusions(): Set<Pair<String, String>> {
+        val out = mutableSetOf<Pair<String, String>>()
+        readableDatabase.rawQuery(
+            """SELECT "key_low", "key_high" FROM "reconciliation_exclusions"""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(c.getString(0) to c.getString(1))
+            }
+        }
+        return out
+    }
+
     fun unmergeEvidenceIntoNewEntry(evidenceId: String, newEntryId: String) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             var originalEntryId: String? = null
-            var evCycleId: String? = null
-            var evHandlerId = ""
             var evDirection = "out"
             var evKind = "expense"
-            var evAmount = 0L
-            var evMerchant = ""
-            var evOccurredAt = ""
-            var evExtId: String? = null
+            var splitEvidence: EntryEvidence? = null
 
             db.rawQuery(
                 """
-                SELECT ev.*, e."cycle_id", e."direction", e."kind"
+                SELECT ev.*, e."direction", e."kind"
                 FROM "entry_evidences" ev
                 INNER JOIN "spending_entries" e ON e."id" = ev."entry_id"
                 WHERE ev."id" = ? LIMIT 1
@@ -1118,30 +1712,34 @@ class UangmuDatabase private constructor(context: Context) :
             ).use { c ->
                 if (!c.moveToFirst()) return
                 originalEntryId = c.getString(c.getColumnIndexOrThrow("entry_id"))
-                evCycleId = c.getString(c.getColumnIndexOrThrow("cycle_id"))
-                evHandlerId = c.getString(c.getColumnIndexOrThrow("handler_id"))
                 evDirection = c.getString(c.getColumnIndexOrThrow("direction"))
                 evKind = c.getString(c.getColumnIndexOrThrow("kind"))
-                evAmount = c.getLong(c.getColumnIndexOrThrow("amount"))
-                evMerchant = c.getString(c.getColumnIndexOrThrow("merchant"))
-                evOccurredAt = c.getString(c.getColumnIndexOrThrow("occurred_at"))
-                val extIdx = c.getColumnIndexOrThrow("external_tx_id")
-                evExtId = if (c.isNull(extIdx)) null else c.getString(extIdx)
+                splitEvidence = readEvidenceFromCursor(c)
+            }
+            val splitEv = splitEvidence ?: return
+            val origId = originalEntryId ?: return
+
+            val remainingEvs = mutableListOf<EntryEvidence>()
+            db.rawQuery(
+                """SELECT * FROM "entry_evidences" WHERE "entry_id" = ? AND "id" != ?""",
+                arrayOf(origId, evidenceId)
+            ).use { c ->
+                while (c.moveToNext()) remainingEvs.add(readEvidenceFromCursor(c))
             }
 
             val now = IdrAndWib.nowIsoUtc()
             val entryCv = ContentValues().apply {
                 put("id", newEntryId)
-                put("cycle_id", evCycleId)
-                put("handler_id", evHandlerId)
+                put("cycle_id", CONTINUOUS_CYCLE_ID)
+                put("handler_id", splitEv.handlerId)
                 put("direction", evDirection)
                 put("kind", evKind)
                 put("status", EntryStatus.ACTIVE.value)
-                put("amount", evAmount)
-                put("merchant", evMerchant)
-                put("occurred_at", evOccurredAt)
-                put("occurred_date_key", IdrAndWib.getWibDateKey(evOccurredAt))
-                put("external_tx_id", evExtId)
+                put("amount", splitEv.amount)
+                put("merchant", splitEv.merchant)
+                put("occurred_at", splitEv.occurredAt)
+                put("occurred_date_key", IdrAndWib.getWibDateKey(splitEv.occurredAt))
+                put("external_tx_id", splitEv.externalTxId)
                 put("user_edited", 0)
                 putNull("note")
                 putNull("payment_rail")
@@ -1156,8 +1754,85 @@ class UangmuDatabase private constructor(context: Context) :
 
             val moveCv = ContentValues().apply { put("entry_id", newEntryId) }
             db.update("entry_evidences", moveCv, "id = ?", arrayOf(evidenceId))
+
+            val splitKey = Reconciler.evidenceExclusionKey(splitEv)
+            for (rem in remainingEvs) {
+                val (low, high) = Reconciler.orderedExclusionPair(splitKey, Reconciler.evidenceExclusionKey(rem))
+                val exCv = ContentValues().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("key_low", low)
+                    put("key_high", high)
+                    put("created_at", now)
+                }
+                db.insertWithOnConflict(
+                    "reconciliation_exclusions",
+                    null,
+                    exCv,
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+
             reprojectEntryInTx(db, newEntryId)
-            originalEntryId?.let { reprojectEntryInTx(db, it) }
+            reprojectEntryInTx(db, origId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun mergeEntries(keepEntryId: String, absorbEntryId: String) {
+        if (keepEntryId == absorbEntryId) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val keepEvs = mutableListOf<EntryEvidence>()
+            db.rawQuery(
+                """SELECT * FROM "entry_evidences" WHERE "entry_id" = ?""",
+                arrayOf(keepEntryId)
+            ).use { c ->
+                while (c.moveToNext()) keepEvs.add(readEvidenceFromCursor(c))
+            }
+            val absorbEvs = mutableListOf<EntryEvidence>()
+            db.rawQuery(
+                """SELECT * FROM "entry_evidences" WHERE "entry_id" = ?""",
+                arrayOf(absorbEntryId)
+            ).use { c ->
+                while (c.moveToNext()) absorbEvs.add(readEvidenceFromCursor(c))
+            }
+
+            // Remove any exclusion pairs that previously separated these two entries
+            for (kEv in keepEvs) {
+                val kKey = Reconciler.evidenceExclusionKey(kEv)
+                for (aEv in absorbEvs) {
+                    val (low, high) = Reconciler.orderedExclusionPair(kKey, Reconciler.evidenceExclusionKey(aEv))
+                    db.delete(
+                        "reconciliation_exclusions",
+                        """"key_low" = ? AND "key_high" = ?""",
+                        arrayOf(low, high)
+                    )
+                }
+            }
+
+            val reparentEntry = ContentValues().apply { put("entry_id", keepEntryId) }
+            db.update("entry_evidences", reparentEntry, "entry_id = ?", arrayOf(absorbEntryId))
+            db.update("receivables", reparentEntry, "entry_id = ?", arrayOf(absorbEntryId))
+            db.update("payables", reparentEntry, "entry_id = ?", arrayOf(absorbEntryId))
+
+            val reparentInc = ContentValues().apply { put("income_entry_id", keepEntryId) }
+            db.update("receivable_settlements", reparentInc, "income_entry_id = ?", arrayOf(absorbEntryId))
+
+            val reparentExp = ContentValues().apply { put("expense_entry_id", keepEntryId) }
+            db.update("payable_settlements", reparentExp, "expense_entry_id = ?", arrayOf(absorbEntryId))
+
+            val reparentLog = ContentValues().apply { put("linked_entry_id", keepEntryId) }
+            db.update("handler_signal_logs", reparentLog, "linked_entry_id = ?", arrayOf(absorbEntryId))
+
+            val reparentCp = ContentValues().apply { put("adjustment_entry_id", keepEntryId) }
+            db.update("balance_checkpoints", reparentCp, "adjustment_entry_id = ?", arrayOf(absorbEntryId))
+
+            db.delete("spending_entries", "id = ?", arrayOf(absorbEntryId))
+            reprojectEntryInTx(db, keepEntryId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -1409,17 +2084,16 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
-    fun listCycleReceivables(cycleId: String): List<ReceivableRecord> {
+    fun listAllReceivables(): List<ReceivableRecord> {
         val out = mutableListOf<ReceivableRecord>()
         readableDatabase.rawQuery(
-            """SELECT * FROM "receivables" WHERE "cycle_id" = ? ORDER BY "status" ASC, "created_at" DESC""",
-            arrayOf(cycleId)
+            """SELECT * FROM "receivables" ORDER BY "status" ASC, "created_at" DESC""",
+            null
         ).use { c ->
             while (c.moveToNext()) {
                 out.add(
                     ReceivableRecord(
                         id = c.getString(c.getColumnIndexOrThrow("id")),
-                        cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
                         entryId = c.getString(c.getColumnIndexOrThrow("entry_id")),
                         counterparty = c.getString(c.getColumnIndexOrThrow("counterparty")),
                         amountTotal = c.getLong(c.getColumnIndexOrThrow("amount_total")),
@@ -1450,7 +2124,6 @@ class UangmuDatabase private constructor(context: Context) :
 
     fun saveEntryTalanganSplit(
         entryId: String,
-        cycleId: String,
         whatLabel: String?,
         items: List<Pair<String, Long>>
     ) {
@@ -1464,7 +2137,7 @@ class UangmuDatabase private constructor(context: Context) :
             for ((name, amt) in validItems) {
                 val cv = ContentValues().apply {
                     put("id", UUID.randomUUID().toString())
-                    put("cycle_id", cycleId)
+                    put("cycle_id", CONTINUOUS_CYCLE_ID)
                     put("entry_id", entryId)
                     put("counterparty", name)
                     put("amount_total", amt)
@@ -1580,11 +2253,11 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
     }
 
-    fun listCyclePayables(cycleId: String): List<PayableRecord> {
+    fun listAllPayables(): List<PayableRecord> {
         val out = mutableListOf<PayableRecord>()
         readableDatabase.rawQuery(
-            """SELECT * FROM "payables" WHERE "cycle_id" = ? ORDER BY "status" ASC, "created_at" DESC""",
-            arrayOf(cycleId)
+            """SELECT * FROM "payables" ORDER BY "status" ASC, "created_at" DESC""",
+            null
         ).use { c ->
             while (c.moveToNext()) {
                 val entryIdx = c.getColumnIndexOrThrow("entry_id")
@@ -1592,7 +2265,6 @@ class UangmuDatabase private constructor(context: Context) :
                 out.add(
                     PayableRecord(
                         id = c.getString(c.getColumnIndexOrThrow("id")),
-                        cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
                         entryId = if (c.isNull(entryIdx)) null else c.getString(entryIdx),
                         counterparty = c.getString(c.getColumnIndexOrThrow("counterparty")),
                         origin = PayableOrigin.fromValue(c.getString(c.getColumnIndexOrThrow("origin"))),
@@ -1611,7 +2283,6 @@ class UangmuDatabase private constructor(context: Context) :
     }
 
     fun createPayable(
-        cycleId: String,
         counterparty: String,
         amountTotal: Long,
         origin: PayableOrigin,
@@ -1627,7 +2298,7 @@ class UangmuDatabase private constructor(context: Context) :
         val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
         val cv = ContentValues().apply {
             put("id", id)
-            put("cycle_id", cycleId)
+            put("cycle_id", CONTINUOUS_CYCLE_ID)
             put("entry_id", entryId)
             put("counterparty", cleanName)
             put("origin", origin.value)
@@ -1643,7 +2314,6 @@ class UangmuDatabase private constructor(context: Context) :
         bumpVersion()
         return PayableRecord(
             id = id,
-            cycleId = cycleId,
             entryId = entryId,
             counterparty = cleanName,
             origin = origin,
@@ -1681,7 +2351,7 @@ class UangmuDatabase private constructor(context: Context) :
 
             val pCv = ContentValues().apply {
                 put("id", UUID.randomUUID().toString())
-                put("cycle_id", entry.cycleId)
+                put("cycle_id", CONTINUOUS_CYCLE_ID)
                 put("entry_id", entry.id)
                 put("counterparty", entry.merchant.trim().ifBlank { "Pinjaman" })
                 put("origin", PayableOrigin.CASH_LOAN.value)
@@ -1789,7 +2459,8 @@ class UangmuDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
+        private const val CONTINUOUS_CYCLE_ID = "continuous"
 
         @Volatile
         private var instance: UangmuDatabase? = null

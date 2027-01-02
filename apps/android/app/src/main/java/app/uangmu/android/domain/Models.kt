@@ -116,6 +116,8 @@ enum class EntryStatus(val value: String) {
     }
 }
 
+const val RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID = "manual.reconciliation_adjustment"
+
 enum class ReceivableStatus(val value: String) {
     ACTIVE("active"),
     SETTLED("settled"),
@@ -129,7 +131,6 @@ enum class ReceivableStatus(val value: String) {
 
 data class ReceivableRecord(
     val id: String,
-    val cycleId: String,
     val entryId: String,
     val counterparty: String,
     val amountTotal: Long,
@@ -174,7 +175,6 @@ enum class PayableStatus(val value: String) {
 
 data class PayableRecord(
     val id: String,
-    val cycleId: String,
     val entryId: String?,
     val counterparty: String,
     val origin: PayableOrigin,
@@ -280,16 +280,52 @@ interface SpendHandler {
         HandlerParseResult.Ignored("Handler tidak mendukung notifikasi")
 }
 
-data class CycleConfig(
+data class LedgerConfig(
+    val initialLiquidFunds: Long,
+    val initializedAt: String,
+    val initializedDateKey: String,
+    val walletLabels: List<String> = emptyList()
+)
+
+data class PaceSetting(
     val id: String,
-    val startDateKey: String,
-    val targetDateKey: String,
-    val totalFunds: Long,
+    val effectiveDateKey: String,
     val dailyTarget: Long,
-    val savingsTarget: Long,
-    val isActive: Boolean,
-    val createdAt: String,
-    val updatedAt: String
+    val targetDateKey: String? = null,
+    val protectedReserve: Long = 0L,
+    val createdAt: String
+)
+
+enum class BalanceResolutionKind(val value: String) {
+    ZERO_DRIFT("zero_drift"),
+    DRIFT_ADJUSTMENT("drift_adjustment"),
+    SCOPE_CORRECTION("scope_correction");
+
+    companion object {
+        fun fromValue(raw: String?): BalanceResolutionKind =
+            entries.firstOrNull { it.value == raw } ?: DRIFT_ADJUSTMENT
+    }
+}
+
+data class WalletBreakdownItem(
+    val label: String,
+    val amount: Long
+)
+
+data class BalanceCheckpoint(
+    val id: String,
+    val reconciledAt: String,
+    val reconciledDateKey: String,
+    val expectedOwnedFunds: Long,
+    val activeDebtAtTime: Long,
+    val unassignedIncomeAtTime: Long,
+    val expectedPhysicalCash: Long,
+    val actualPhysicalCash: Long,
+    val delta: Long,
+    val resolutionKind: BalanceResolutionKind,
+    val adjustmentEntryId: String?,
+    val breakdown: List<WalletBreakdownItem> = emptyList(),
+    val note: String? = null
 )
 
 data class EntryEvidence(
@@ -310,7 +346,6 @@ data class EntryEvidence(
 
 data class UangmuEntry(
     val id: String,
-    val cycleId: String,
     val handlerId: String,
     val direction: TransactionDirection,
     val kind: TransactionKind,
@@ -338,6 +373,9 @@ data class UangmuEntry(
 ) {
     val needsContext: Boolean
         get() = whatPriority <= FieldPriority.RAIL_FALLBACK
+
+    val isReconciliationAdjustment: Boolean
+        get() = evidences.any { it.archetypeId == RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID }
 
     val isPendingIncome: Boolean
         get() = kind == TransactionKind.INCOME &&
@@ -398,19 +436,30 @@ data class DayRunwaySummary(
     val savingsBufferBefore: Long,
     val savingsBufferAfter: Long,
     val remainingFundsAfter: Long,
-    val nextDayAllowance: Long
+    val nextDayAllowance: Long,
+    val dailyTarget: Long = 0L,
+    val targetDateKey: String? = null,
+    val isOpenRunwayMode: Boolean = true,
+    val runwayDaysAfter: Int = 0
 )
 
 data class RunwaySnapshot(
-    val cycleId: String,
-    val startDateKey: String,
-    val targetDateKey: String,
+    val initializedDateKey: String,
+    val targetDateKey: String?,
     val todayDateKey: String,
-    val totalFunds: Long,
+    val initialLiquidFunds: Long,
+    val ownedLiquidFunds: Long,
+    val expectedPhysicalCash: Long,
+    val activeDebtTotal: Long,
+    val unassignedIncomeTotal: Long,
     val dailyTarget: Long,
-    val savingsTarget: Long,
-    val spendablePool: Long,
-    val totalDays: Int,
+    val protectedReserve: Long,
+    val surplusBuffer: Long,
+    val eatingIntoReserve: Long,
+    val isOpenRunwayMode: Boolean,
+    val isTargetDateReached: Boolean,
+    val runwayDays: Int,
+    val estimatedRunoutDateKey: String,
     val daysRemainingInclToday: Int,
     val daysAfterToday: Int,
     val spentBeforeToday: Long,
@@ -418,21 +467,14 @@ data class RunwaySnapshot(
     val totalSpent: Long,
     val todayAllowance: Long,
     val safeToSpendToday: Long,
-    val remainingFunds: Long,
-    val remainingSpendable: Long,
-    val eatingIntoSavings: Long,
-    val remainingSavingsTarget: Long,
     val deficitBeyondTotal: Long,
     val todayAbsorbedBySavings: Long,
     val todayFutureAllowanceHit: Long,
     val futureDailyPace: Long,
     val futureDailyDelta: Long,
-    val isTargetDateReached: Boolean,
-    val actualSaved: Long,
-    val savingsShortfall: Long,
     val health: RunwayHealthState,
     val dailySummaries: Map<String, DayRunwaySummary> = emptyMap(),
     val entryImpacts: Map<String, EntryOverspendImpact> = emptyMap(),
     val addedIncomeFunds: Long = 0L,
-    val activeDebtTotal: Long = 0L
+    val scopeCorrectionTotal: Long = 0L
 )

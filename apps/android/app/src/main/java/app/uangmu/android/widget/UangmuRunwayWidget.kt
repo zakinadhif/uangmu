@@ -52,44 +52,51 @@ class UangmuRunwayWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
 
             val db = UangmuDatabase.getInstance(context)
-            val cycle = db.getActiveCycle()
-            if (cycle == null) {
+            val ledger = db.getLedgerConfig()
+            val paceHistory = db.listPaceHistory()
+            if (ledger == null || paceHistory.isEmpty()) {
                 views.setTextViewText(R.id.widget_state, "Siap diatur")
                 views.setTextColor(R.id.widget_state, Color.parseColor("#737373"))
                 views.setTextViewText(R.id.widget_caption, "Buka Uangmu")
-                views.setTextViewText(R.id.widget_amount, "Atur siklus")
+                views.setTextViewText(R.id.widget_amount, "Atur saldo awal")
                 views.setTextViewText(R.id.widget_pace, "Pantau belanja harianmu")
             } else {
-                val entries = db.listCycleEntriesWithEvidences(cycle.id)
-                val payables = db.listCyclePayables(cycle.id)
-                val snap = RunwayEngine.computeRunwaySnapshot(cycle, entries, payables = payables)
+                val entries = db.listAllEntriesWithEvidences()
+                val payables = db.listAllPayables()
+                val checkpoints = db.listBalanceCheckpoints()
+                val snap = RunwayEngine.computeRunwaySnapshot(
+                    ledger = ledger,
+                    paceHistory = paceHistory,
+                    entries = entries,
+                    payables = payables,
+                    checkpoints = checkpoints
+                )
                 val (label, colorHex) = when (snap.health) {
                     RunwayHealthState.HEALTHY -> "Sesuai target" to "#00B86B"
                     RunwayHealthState.SMOOTHING ->
-                        (if (snap.todayAbsorbedBySavings > 0L && snap.todayFutureAllowanceHit == 0L) "Pakai tabungan" else "Menyesuaikan") to "#FF7A00"
+                        (if (snap.todayAbsorbedBySavings > 0L && snap.todayFutureAllowanceHit == 0L) "Pakai buffer" else "Menyesuaikan") to "#FF7A00"
                     RunwayHealthState.EATING_SAVINGS -> "Dana menipis" to "#FF2D55"
-                    RunwayHealthState.TARGET_REACHED -> "Periode selesai" to "#0066FF"
+                    RunwayHealthState.TARGET_REACHED -> "Target tercapai" to "#0066FF"
                 }
                 val color = Color.parseColor(colorHex)
                 views.setTextViewText(R.id.widget_state, label)
                 views.setTextColor(R.id.widget_state, color)
                 views.setTextViewText(
                     R.id.widget_caption,
-                    if (snap.isTargetDateReached) "Target tercapai"
-                    else if (snap.safeToSpendToday >= 0L) "Aman hari ini"
-                    else "Lewat batas hari ini"
+                    if (snap.safeToSpendToday >= 0L) "Aman hari ini" else "Lewat batas hari ini"
                 )
                 views.setTextViewText(R.id.widget_amount, IdrAndWib.formatIdr(snap.safeToSpendToday))
                 views.setTextColor(
                     R.id.widget_amount,
                     if (snap.safeToSpendToday < 0L) color else Color.parseColor("#0A0A0A")
                 )
-                val targetLabel = IdrAndWib.formatWibDateLabel(snap.targetDateKey, snap.todayDateKey)
-                views.setTextViewText(
-                    R.id.widget_pace,
-                    if (snap.isTargetDateReached) "Siap mulai periode baru"
-                    else "Besok → $targetLabel: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari"
-                )
+                val paceLine = if (snap.isOpenRunwayMode || snap.targetDateKey == null) {
+                    "Daya bertahan: ${snap.runwayDays} hari"
+                } else {
+                    val targetLabel = IdrAndWib.formatWibDateLabel(snap.targetDateKey, snap.todayDateKey)
+                    "Besok → $targetLabel: ${IdrAndWib.formatIdr(snap.futureDailyPace)}/hari"
+                }
+                views.setTextViewText(R.id.widget_pace, paceLine)
             }
             manager.updateAppWidget(appWidgetId, views)
         }

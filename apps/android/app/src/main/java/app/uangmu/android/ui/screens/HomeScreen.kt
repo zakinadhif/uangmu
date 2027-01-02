@@ -87,7 +87,7 @@ fun HomeScreen(
     onOpenManualSpend: () -> Unit,
     onSelectEntry: (UangmuEntry) -> Unit,
     onSelectDateHeader: (dateKey: String) -> Unit,
-    onStartNewCycle: () -> Unit,
+    onSwitchToOpenRunwayMode: () -> Unit = {},
     activeReceivables: List<ReceivableRecord> = emptyList(),
     activeReceivablesTotal: Long = 0L,
     activeReceivablesCount: Int = 0,
@@ -101,6 +101,8 @@ fun HomeScreen(
 ) {
     var ledgerFilter by remember { mutableStateOf(HomeLedgerFilter.EXPENSE_AND_INCOME) }
     var pendingLink by remember { mutableStateOf<Pair<UangmuEntry, List<ReceivableMatch>>?>(null) }
+    var visibleDays by remember { mutableStateOf(30) }
+    var dismissedTargetDate by remember { mutableStateOf<String?>(null) }
 
     val accent = getHealthAccent(snapshot.health)
     val statusLabel = if (
@@ -108,13 +110,16 @@ fun HomeScreen(
         snapshot.todayAbsorbedBySavings > 0L &&
         snapshot.todayFutureAllowanceHit == 0L
     ) {
-        "Pakai tabungan"
+        "Pakai buffer"
     } else {
         accent.label
     }
 
     val pendingIncomes = remember(entries) { entries.filter { it.isPendingIncome } }
     val transferCount = remember(entries) { entries.count { it.kind == TransactionKind.TRANSFER } }
+    val cutoffDateKey = remember(snapshot.todayDateKey, visibleDays) {
+        IdrAndWib.addWibDays(snapshot.todayDateKey, -(visibleDays - 1))
+    }
     val filteredEntries = remember(entries, ledgerFilter) {
         when (ledgerFilter) {
             HomeLedgerFilter.EXPENSE_AND_INCOME -> entries.filter {
@@ -125,11 +130,18 @@ fun HomeScreen(
             HomeLedgerFilter.TRANSFER_ONLY -> entries.filter { it.kind == TransactionKind.TRANSFER }
         }
     }
-    val grouped = filteredEntries
+    val pagedEntries = remember(filteredEntries, cutoffDateKey) {
+        filteredEntries.filter { it.occurredDateKey >= cutoffDateKey }
+    }
+    val hasOlderEntries = remember(filteredEntries, cutoffDateKey) {
+        filteredEntries.any { it.occurredDateKey < cutoffDateKey }
+    }
+    val grouped = pagedEntries
         .groupBy { it.occurredDateKey }
         .toSortedMap(compareByDescending { it })
 
-    val targetLabel = IdrAndWib.formatWibDateLabel(snapshot.targetDateKey, snapshot.todayDateKey)
+    val targetLabel = snapshot.targetDateKey?.let { IdrAndWib.formatWibDateLabel(it, snapshot.todayDateKey) }
+    val runoutLabel = IdrAndWib.formatWibDateLabel(snapshot.estimatedRunoutDateKey, snapshot.todayDateKey)
 
     val drainRatio = if (snapshot.todayAllowance > 0L) {
         (snapshot.safeToSpendToday.toFloat() / snapshot.todayAllowance.toFloat()).coerceIn(0f, 1f)
@@ -189,7 +201,7 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 110.dp)
             ) {
-                if (snapshot.isTargetDateReached) {
+                if (snapshot.isTargetDateReached && snapshot.targetDateKey != null && dismissedTargetDate != snapshot.targetDateKey) {
                     item(key = "target_reached_card") {
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth(),
@@ -202,33 +214,47 @@ fun HomeScreen(
                                     .background(UangmuColors.PaydayBg)
                                     .padding(16.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Target $targetLabel tercapai",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = UangmuColors.Payday
+                                    )
+                                    TextButton(onClick = { dismissedTargetDate = snapshot.targetDateKey }) {
+                                        Text("Tutup", color = UangmuColors.InkMuted, fontSize = 12.sp)
+                                    }
+                                }
                                 Text(
-                                    text = "Periode selesai",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = UangmuColors.Payday
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Kamu berhasil menyisakan ${IdrAndWib.formatIdr(snapshot.actualSaved)} dari target tabungan ${IdrAndWib.formatIdr(snapshot.savingsTarget)}." +
-                                        if (snapshot.savingsShortfall > 0L) {
-                                            " Selisih ${IdrAndWib.formatIdr(snapshot.savingsShortfall)} dari target."
-                                        } else {
-                                            " Target tabungan tercapai."
-                                        },
+                                    text = "Sisa uang tercatat ${IdrAndWib.formatIdr(snapshot.ownedLiquidFunds)}. Pelacakan tetap berjalan normal.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = UangmuColors.Ink
                                 )
-                                Spacer(Modifier.height(12.dp))
-                                Button(
-                                    onClick = onStartNewCycle,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = UangmuColors.Ink,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Mulai periode berikutnya", fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onOpenSettings,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = UangmuColors.Ink,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Atur tanggal baru", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            dismissedTargetDate = snapshot.targetDateKey
+                                            onSwitchToOpenRunwayMode()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Lanjut mode bebas", fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
@@ -267,8 +293,8 @@ fun HomeScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = if (snapshot.isTargetDateReached) {
-                                        "Target tercapai"
+                                    text = if (snapshot.isOpenRunwayMode || targetLabel == null) {
+                                        "${snapshot.runwayDays} hari · s/d $runoutLabel"
                                     } else {
                                         "${snapshot.daysRemainingInclToday} hari · s/d $targetLabel"
                                     },
@@ -316,37 +342,53 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (snapshot.isTargetDateReached) {
-                                            "Target harian"
-                                        } else {
-                                            "Besok → $targetLabel"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = UangmuColors.InkSubtle
-                                    )
-                                    Text(
-                                        text = "${IdrAndWib.formatIdr(if (snapshot.isTargetDateReached) snapshot.dailyTarget else snapshot.futureDailyPace)}/hari",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = UangmuColors.Ink
-                                    )
-                                    if (!snapshot.isTargetDateReached && snapshot.daysAfterToday > 0) {
+                                    if (snapshot.isOpenRunwayMode || targetLabel == null) {
                                         Text(
-                                            text = if (snapshot.futureDailyDelta == 0L) {
-                                                "Sesuai target"
-                                            } else {
-                                                "${IdrAndWib.formatIdr(snapshot.futureDailyDelta, signed = true)}/hari"
-                                            },
+                                            text = "Daya bertahan",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = when {
-                                                snapshot.futureDailyDelta < 0L -> UangmuColors.EatingSavings
-                                                snapshot.futureDailyDelta > 0L -> UangmuColors.Healthy
-                                                else -> UangmuColors.InkSubtle
-                                            }
+                                            color = UangmuColors.InkSubtle
                                         )
+                                        Text(
+                                            text = "${snapshot.runwayDays} hari",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = UangmuColors.Ink
+                                        )
+                                        Text(
+                                            text = "Target: ${IdrAndWib.formatIdr(snapshot.dailyTarget)}/hari",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = UangmuColors.InkSubtle
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Besok → $targetLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.InkSubtle
+                                        )
+                                        Text(
+                                            text = "${IdrAndWib.formatIdr(snapshot.futureDailyPace)}/hari",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = UangmuColors.Ink
+                                        )
+                                        if (snapshot.daysAfterToday > 0) {
+                                            Text(
+                                                text = if (snapshot.futureDailyDelta == 0L) {
+                                                    "Sesuai target"
+                                                } else {
+                                                    "${IdrAndWib.formatIdr(snapshot.futureDailyDelta, signed = true)}/hari"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = when {
+                                                    snapshot.futureDailyDelta < 0L -> UangmuColors.EatingSavings
+                                                    snapshot.futureDailyDelta > 0L -> UangmuColors.Healthy
+                                                    else -> UangmuColors.InkSubtle
+                                                }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -358,107 +400,104 @@ fun HomeScreen(
                                 Spacer(Modifier.width(12.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    if (snapshot.savingsTarget > 0L) {
-                                        Text(
-                                            text = "Tabungan cadangan",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = UangmuColors.InkSubtle
-                                        )
-                                        Text(
-                                            text = IdrAndWib.formatIdr(snapshot.remainingSavingsTarget),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = when {
-                                                snapshot.remainingSavingsTarget <= 0L -> UangmuColors.EatingSavings
-                                                snapshot.remainingSavingsTarget < snapshot.savingsTarget -> UangmuColors.Smoothing
-                                                else -> UangmuColors.Ink
-                                            }
-                                        )
-                                        Text(
-                                            text = "Sisa dana: ${IdrAndWib.formatIdr(snapshot.remainingFunds)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = UangmuColors.InkSubtle
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "Sisa dana",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = UangmuColors.InkSubtle
-                                        )
-                                        Text(
-                                            text = IdrAndWib.formatIdr(snapshot.remainingFunds),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (snapshot.remainingFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
-                                        )
-                                        Text(
-                                            text = "Target: ${IdrAndWib.formatIdr(snapshot.dailyTarget)}/hari",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = UangmuColors.InkSubtle
-                                        )
-                                    }
+                                    Text(
+                                        text = "Uang tercatat",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = UangmuColors.InkSubtle
+                                    )
+                                    Text(
+                                        text = IdrAndWib.formatIdr(snapshot.ownedLiquidFunds),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (snapshot.ownedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
+                                    )
+                                    Text(
+                                        text = when {
+                                            snapshot.protectedReserve > 0L ->
+                                                "Cadangan: ${IdrAndWib.formatIdr(snapshot.protectedReserve, compact = true)}"
+                                            !snapshot.isOpenRunwayMode && snapshot.surplusBuffer > 0L ->
+                                                "Buffer: ${IdrAndWib.formatIdr(snapshot.surplusBuffer, compact = true)}"
+                                            else -> "Estimasi s/d $runoutLabel"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (snapshot.eatingIntoReserve > 0L) UangmuColors.EatingSavings else UangmuColors.InkSubtle
+                                    )
                                 }
                             }
 
-                            if (!snapshot.isTargetDateReached) {
-                                when {
-                                    snapshot.deficitBeyondTotal > 0L -> {
-                                        Spacer(Modifier.height(16.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(UangmuColors.EatingSavingsBg)
-                                                .padding(12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Defisit melebihi total dana sebesar ${IdrAndWib.formatIdr(snapshot.deficitBeyondTotal)}.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = UangmuColors.EatingSavings
-                                            )
-                                        }
+                            when {
+                                snapshot.deficitBeyondTotal > 0L -> {
+                                    Spacer(Modifier.height(16.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(UangmuColors.EatingSavingsBg)
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Uang tercatat minus ${IdrAndWib.formatIdr(snapshot.deficitBeyondTotal)}. Cocokkan saldo di Pengaturan bila perlu.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.EatingSavings
+                                        )
                                     }
-                                    snapshot.todayFutureAllowanceHit > 0L && snapshot.daysAfterToday > 0 -> {
-                                        Spacer(Modifier.height(16.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(UangmuColors.EatingSavingsBg)
-                                                .padding(12.dp)
-                                        ) {
-                                            Text(
-                                                text = buildString {
-                                                    if (snapshot.todayAbsorbedBySavings > 0L) {
-                                                        append("Sisa tabungan (${IdrAndWib.formatIdr(snapshot.todayAbsorbedBySavings)}) habis terserap. ")
-                                                    }
-                                                    append("Kelebihan ${IdrAndWib.formatIdr(snapshot.todayFutureAllowanceHit)} hari ini menurunkan jatah ${snapshot.daysAfterToday} hari ke depan.")
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = UangmuColors.EatingSavings
-                                            )
-                                        }
+                                }
+                                snapshot.eatingIntoReserve > 0L -> {
+                                    Spacer(Modifier.height(16.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(UangmuColors.EatingSavingsBg)
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Dana cadangan terkunci terpakai ${IdrAndWib.formatIdr(snapshot.eatingIntoReserve)}.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.EatingSavings
+                                        )
                                     }
-                                    snapshot.todayAbsorbedBySavings > 0L -> {
-                                        Spacer(Modifier.height(16.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(UangmuColors.SmoothingBg)
-                                                .padding(12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Kelebihan ${IdrAndWib.formatIdr(snapshot.todayAbsorbedBySavings)} hari ini diserap tabungan cadangan. Jatah besok tetap terjaga.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = UangmuColors.Smoothing
-                                            )
-                                        }
+                                }
+                                !snapshot.isOpenRunwayMode && snapshot.todayFutureAllowanceHit > 0L && snapshot.daysAfterToday > 0 -> {
+                                    Spacer(Modifier.height(16.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(UangmuColors.EatingSavingsBg)
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                if (snapshot.todayAbsorbedBySavings > 0L) {
+                                                    append("Buffer (${IdrAndWib.formatIdr(snapshot.todayAbsorbedBySavings)}) habis terserap. ")
+                                                }
+                                                append("Kelebihan ${IdrAndWib.formatIdr(snapshot.todayFutureAllowanceHit)} hari ini menurunkan jatah ${snapshot.daysAfterToday} hari ke depan.")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.EatingSavings
+                                        )
+                                    }
+                                }
+                                !snapshot.isOpenRunwayMode && snapshot.todayAbsorbedBySavings > 0L -> {
+                                    Spacer(Modifier.height(16.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(UangmuColors.SmoothingBg)
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Kelebihan ${IdrAndWib.formatIdr(snapshot.todayAbsorbedBySavings)} hari ini diserap buffer. Jatah besok tetap terjaga.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.Smoothing
+                                        )
                                     }
                                 }
                             }
@@ -662,14 +701,13 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = daySummary != null) { onSelectDateHeader(dateKey) }
+                                    .clickable { onSelectDateHeader(dateKey) }
                                     .padding(horizontal = 4.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = IdrAndWib.formatWibDateLabel(dateKey, snapshot.todayDateKey) +
-                                        if (daySummary != null) " ›" else "",
+                                    text = IdrAndWib.formatWibDateLabel(dateKey, snapshot.todayDateKey) + " ›",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = UangmuColors.InkMuted
@@ -715,6 +753,8 @@ fun HomeScreen(
                                 append(" WIB")
                                 if (isDisputed) {
                                     append(" · Diabaikan")
+                                } else if (item.isReconciliationAdjustment) {
+                                    append(" · Penyesuaian saldo")
                                 } else when (item.kind) {
                                     TransactionKind.EXPENSE -> {
                                         if (item.needsContext) append(" · tambah keterangan?")
@@ -797,6 +837,17 @@ fun HomeScreen(
                                     }
                                 }
                                 HorizontalDivider(color = UangmuColors.Border)
+                            }
+                        }
+                    }
+                    if (hasOlderEntries) {
+                        item(key = "load_older") {
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = { visibleDays += 30 },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Muat 30 hari lebih lama")
                             }
                         }
                     }

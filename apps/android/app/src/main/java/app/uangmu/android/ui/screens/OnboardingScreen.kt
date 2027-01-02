@@ -44,12 +44,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.ui.theme.UangmuColors
 import kotlin.math.max
 import kotlin.math.roundToLong
 
 private val DAY_PRESETS = listOf(7, 14, 21, 30)
+
+private data class OnboardingWalletRow(val id: Int, val label: String, val expr: String)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -62,16 +65,46 @@ fun OnboardingScreen(
     onRequestNotificationAccess: () -> Unit,
     onToggleEmailRelay: (Boolean) -> Unit,
     onPairWorker: () -> Unit,
-    onComplete: (totalFunds: Long, dailyTarget: Long, savingsTarget: Long, targetDateKey: String) -> Unit
+    onComplete: (
+        initialLiquidFunds: Long,
+        dailyTarget: Long,
+        targetDateKey: String?,
+        walletLabels: List<String>
+    ) -> Unit
 ) {
     val todayKey = remember { IdrAndWib.getWibDateKey() }
     var step by remember { mutableIntStateOf(1) }
-    var totalFundsDigits by remember { mutableStateOf("1500000") }
+    var useBreakdown by remember { mutableStateOf(false) }
+    var totalFundsExpr by remember { mutableStateOf("1500000") }
+    var nextWalletId by remember { mutableIntStateOf(4) }
+    var walletRows by remember {
+        mutableStateOf(
+            listOf(
+                OnboardingWalletRow(1, "Bank Utama", ""),
+                OnboardingWalletRow(2, "E-Wallet", ""),
+                OnboardingWalletRow(3, "Tunai", "")
+            )
+        )
+    }
     var dailyTargetDigits by remember { mutableStateOf("40000") }
+    var useTargetDate by remember { mutableStateOf(false) }
     var selectedPresetDays by remember { mutableIntStateOf(30) }
     var targetDateKey by remember { mutableStateOf(IdrAndWib.addWibDays(todayKey, 30)) }
 
-    val totalFunds = totalFundsDigits.toLongOrNull() ?: 0L
+    val directFunds = InlineMathEvaluator.evaluateIdr(totalFundsExpr)
+    val directInvalid = totalFundsExpr.trim().isNotEmpty() && directFunds == null
+    val walletParsedRows = walletRows.map { row ->
+        val trimmed = row.expr.trim()
+        val parsed = if (trimmed.isEmpty()) 0L else InlineMathEvaluator.evaluateIdr(trimmed)
+        Triple(row, parsed, trimmed.isNotEmpty() && parsed == null)
+    }
+    val breakdownInvalid = walletParsedRows.any { it.third }
+    val initialFunds = if (useBreakdown) {
+        if (breakdownInvalid) 0L else walletParsedRows.sumOf { it.second ?: 0L }
+    } else {
+        directFunds ?: 0L
+    }
+
     val dailyTarget = dailyTargetDigits.toLongOrNull() ?: 0L
     val isValidTargetDate = targetDateKey.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
     val totalDays = if (isValidTargetDate) {
@@ -79,14 +112,13 @@ fun OnboardingScreen(
     } else {
         max(1, selectedPresetDays)
     }
-    val derivedSavings = RunwayEngine.computeDerivedSavingsTarget(totalFunds, dailyTarget, totalDays)
-    val maxSurvivalDaily = if (totalFunds > 0L) {
-        (totalFunds.toDouble() / totalDays.toDouble()).roundToLong()
+    val runwayDays = if (dailyTarget > 0L) (initialFunds / dailyTarget).toInt() else 0
+    val estimatedRunout = if (runwayDays > 0) IdrAndWib.addWibDays(todayKey, runwayDays) else todayKey
+    val derivedBuffer = RunwayEngine.computeHorizonBuffer(initialFunds, dailyTarget, totalDays)
+    val maxSurvivalDaily = if (initialFunds > 0L) {
+        (initialFunds.toDouble() / totalDays.toDouble()).roundToLong()
     } else 0L
-    val isOverBudget = totalFunds > 0L && dailyTarget * totalDays > totalFunds
-    val estimatedDaysLasting = if (dailyTarget > 0L) {
-        (totalFunds / dailyTarget).toInt()
-    } else totalDays
+    val isOverHorizon = useTargetDate && initialFunds > 0L && dailyTarget * totalDays > initialFunds
 
     Scaffold(containerColor = UangmuColors.Background) { innerPadding ->
         Column(
@@ -114,7 +146,7 @@ fun OnboardingScreen(
 
             if (step == 1) {
                 Text(
-                    text = "Atur target bertahanmu",
+                    text = "Catat uang cair awalmu",
                     fontSize = 28.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.8).sp,
@@ -122,22 +154,103 @@ fun OnboardingScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Masukkan dana yang tersedia, target belanja harian, dan sampai tanggal berapa dana ini harus cukup.",
+                    text = "Masukkan total uang cair saat ini (bank, e-wallet, tunai). Disetel sekali; penyesuaian selanjutnya lewat Cocokkan Saldo.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = UangmuColors.InkMuted
                 )
 
-                Spacer(Modifier.height(20.dp))
-                OutlinedTextField(
-                    value = totalFundsDigits,
-                    onValueChange = { totalFundsDigits = it.filter(Char::isDigit) },
-                    label = { Text("Total dana tersedia (Rp)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useBreakdown,
+                        onClick = { useBreakdown = false },
+                        label = { Text("Total langsung") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = useBreakdown,
+                        onClick = { useBreakdown = true },
+                        label = { Text("Rinci per dompet") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                if (!useBreakdown) {
+                    OutlinedTextField(
+                        value = totalFundsExpr,
+                        onValueChange = { totalFundsExpr = it },
+                        label = { Text("Total uang cair awal (boleh rumus)") },
+                        placeholder = { Text("mis. 1200k+250k+50k") },
+                        singleLine = true,
+                        isError = directInvalid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (directFunds != null && InlineMathEvaluator.isMathExpression(totalFundsExpr)) {
+                        Text(
+                            text = "= ${IdrAndWib.formatIdr(directFunds)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = UangmuColors.Healthy,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                } else {
+                    walletParsedRows.forEach { (row, parsed, invalid) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = row.label,
+                                onValueChange = { v ->
+                                    walletRows = walletRows.map { if (it.id == row.id) it.copy(label = v) else it }
+                                },
+                                label = { Text("Label") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = row.expr,
+                                onValueChange = { v ->
+                                    walletRows = walletRows.map { if (it.id == row.id) it.copy(expr = v) else it }
+                                },
+                                label = { Text("Saldo") },
+                                singleLine = true,
+                                isError = invalid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                                modifier = Modifier.weight(1.2f)
+                            )
+                        }
+                        if (parsed != null && row.expr.trim().isNotEmpty() && InlineMathEvaluator.isMathExpression(row.expr)) {
+                            Text(
+                                text = "= ${IdrAndWib.formatIdr(parsed)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UangmuColors.Healthy,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val id = nextWalletId++
+                            walletRows = walletRows + OnboardingWalletRow(id, "", "")
+                        }
+                    ) {
+                        Text("+ Tambah label")
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
                     value = dailyTargetDigits,
                     onValueChange = { dailyTargetDigits = it.filter(Char::isDigit) },
@@ -148,52 +261,89 @@ fun OnboardingScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "Bertahan sampai tanggal",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = UangmuColors.InkMuted
-                )
-                Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DAY_PRESETS.forEach { d ->
-                        val selected = isValidTargetDate && IdrAndWib.diffWibDays(todayKey, targetDateKey.trim()) == d
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                selectedPresetDays = d
-                                targetDateKey = IdrAndWib.addWibDays(todayKey, d)
-                            },
-                            label = { Text("$d hari") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = UangmuColors.Ink,
-                                selectedLabelColor = Color.White
-                            )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Atur tanggal target (opsional)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Biarkan nonaktif untuk mode daya bertahan bebas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = UangmuColors.InkMuted
                         )
                     }
+                    Switch(checked = useTargetDate, onCheckedChange = { useTargetDate = it })
                 }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = targetDateKey,
-                    onValueChange = { targetDateKey = it },
-                    label = { Text("Tanggal target (YYYY-MM-DD WIB)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                if (useTargetDate) {
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DAY_PRESETS.forEach { d ->
+                            val selected = isValidTargetDate && IdrAndWib.diffWibDays(todayKey, targetDateKey.trim()) == d
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedPresetDays = d
+                                    targetDateKey = IdrAndWib.addWibDays(todayKey, d)
+                                },
+                                label = { Text("$d hari") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = UangmuColors.Ink,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = targetDateKey,
+                        onValueChange = { targetDateKey = it },
+                        label = { Text("Tanggal target (YYYY-MM-DD WIB)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Spacer(Modifier.height(20.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isOverBudget) UangmuColors.SmoothingBg else UangmuColors.Surface
+                        containerColor = if (isOverHorizon) UangmuColors.SmoothingBg else UangmuColors.Surface
                     ),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        if (isOverBudget) {
+                        if (!useTargetDate) {
                             Text(
-                                text = "Target harian melebihi dana",
+                                text = "Estimasi daya bertahan",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = UangmuColors.InkMuted
+                            )
+                            Text(
+                                text = "~$runwayDays hari",
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.6).sp,
+                                color = UangmuColors.Ink
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "s/d ${IdrAndWib.formatWibDateLabel(estimatedRunout, todayKey)} dengan ${IdrAndWib.formatIdr(dailyTarget)}/hari",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = UangmuColors.Healthy
+                            )
+                        } else if (isOverHorizon) {
+                            Text(
+                                text = "Target harian melebihi uang tersedia",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = UangmuColors.Smoothing
@@ -203,33 +353,23 @@ fun OnboardingScreen(
                                 text = "Batas bertahan: ${IdrAndWib.formatIdr(maxSurvivalDaily)}/hari",
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.4).sp,
                                 color = UangmuColors.Ink
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Dengan ${IdrAndWib.formatIdr(dailyTarget)}/hari, dana diperkirakan habis dalam ~$estimatedDaysLasting hari (kurang dari $totalDays hari).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = UangmuColors.InkMuted
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { dailyTargetDigits = maxSurvivalDaily.toString() }
-                            ) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = { dailyTargetDigits = maxSurvivalDaily.toString() }) {
                                 Text("Pakai batas maksimal", fontWeight = FontWeight.SemiBold)
                             }
                         } else {
                             Text(
-                                text = "Estimasi tabungan cadangan",
+                                text = "Buffer di atas target harian",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = UangmuColors.InkMuted
                             )
                             Text(
-                                text = IdrAndWib.formatIdr(derivedSavings),
+                                text = IdrAndWib.formatIdr(derivedBuffer),
                                 fontSize = 28.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.6).sp,
                                 color = UangmuColors.Ink
                             )
                             Spacer(Modifier.height(4.dp))
@@ -246,7 +386,7 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = { step = 2 },
-                    enabled = totalFunds > 0L && dailyTarget > 0L && isValidTargetDate,
+                    enabled = initialFunds > 0L && dailyTarget > 0L && (!useTargetDate || isValidTargetDate),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = UangmuColors.Ink,
                         contentColor = Color.White
@@ -393,9 +533,15 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = {
-                        val trimmedDate = targetDateKey.trim()
-                        val computedSavings = RunwayEngine.computeDerivedSavingsTarget(totalFunds, dailyTarget, totalDays)
-                        onComplete(totalFunds, dailyTarget, computedSavings, trimmedDate)
+                        val labels = if (useBreakdown) {
+                            walletRows.map { it.label.trim() }.filter { it.isNotEmpty() }.distinct()
+                        } else emptyList()
+                        onComplete(
+                            initialFunds,
+                            dailyTarget,
+                            if (useTargetDate) targetDateKey.trim() else null,
+                            labels
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = UangmuColors.Ink,
@@ -412,7 +558,7 @@ fun OnboardingScreen(
                     onClick = { step = 1 },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Kembali ubah periode", color = UangmuColors.InkMuted)
+                    Text("Kembali ubah saldo awal", color = UangmuColors.InkMuted)
                 }
             }
         }
