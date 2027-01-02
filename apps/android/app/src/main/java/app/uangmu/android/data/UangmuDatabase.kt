@@ -16,12 +16,13 @@ import app.uangmu.android.domain.FieldClaim
 import app.uangmu.android.domain.FieldPriority
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.SignalReparser
-import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -99,7 +100,9 @@ class UangmuDatabase private constructor(context: Context) :
                 "note" TEXT,
                 "payment_rail" TEXT,
                 "source_pocket" TEXT,
+                "destination_pocket" TEXT,
                 "what_priority" INTEGER NOT NULL DEFAULT 70,
+                "income_disposition" TEXT NOT NULL DEFAULT 'unassigned',
                 "created_at" TEXT NOT NULL,
                 "updated_at" TEXT NOT NULL
             )
@@ -240,6 +243,7 @@ class UangmuDatabase private constructor(context: Context) :
                 "receivable_id" TEXT NOT NULL,
                 "amount" INTEGER NOT NULL,
                 "signal_log_id" TEXT,
+                "income_entry_id" TEXT,
                 "note" TEXT,
                 "created_at" TEXT NOT NULL,
                 FOREIGN KEY ("receivable_id") REFERENCES "receivables"("id") ON DELETE CASCADE
@@ -250,6 +254,12 @@ class UangmuDatabase private constructor(context: Context) :
             """
             CREATE INDEX IF NOT EXISTS "idx_settlements_receivable"
             ON "receivable_settlements" ("receivable_id", "created_at" DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_settlements_income_entry"
+            ON "receivable_settlements" ("income_entry_id")
             """.trimIndent()
         )
     }
@@ -284,6 +294,17 @@ class UangmuDatabase private constructor(context: Context) :
         }
         if (oldVersion < 6) {
             createReceivablesTables(db)
+        }
+        if (oldVersion < 7) {
+            ensureColumn(db, "spending_entries", "destination_pocket", "TEXT")
+            ensureColumn(db, "spending_entries", "income_disposition", "TEXT NOT NULL DEFAULT 'unassigned'")
+            ensureColumn(db, "receivable_settlements", "income_entry_id", "TEXT")
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS "idx_settlements_income_entry"
+                ON "receivable_settlements" ("income_entry_id")
+                """.trimIndent()
+            )
         }
     }
 
@@ -465,13 +486,15 @@ class UangmuDatabase private constructor(context: Context) :
     private fun readEntryFromCursor(
         c: android.database.Cursor,
         evidences: List<EntryEvidence>
-    ): SpendingEntry {
+    ): UangmuEntry {
         val extIdx = c.getColumnIndexOrThrow("external_tx_id")
         val noteIdx = c.getColumnIndexOrThrow("note")
         val railIdx = c.getColumnIndex("payment_rail")
         val pocketIdx = c.getColumnIndex("source_pocket")
+        val destPocketIdx = c.getColumnIndex("destination_pocket")
         val prioIdx = c.getColumnIndex("what_priority")
-        return SpendingEntry(
+        val dispIdx = c.getColumnIndex("income_disposition")
+        return UangmuEntry(
             id = c.getString(c.getColumnIndexOrThrow("id")),
             cycleId = c.getString(c.getColumnIndexOrThrow("cycle_id")),
             handlerId = c.getString(c.getColumnIndexOrThrow("handler_id")),
@@ -490,11 +513,15 @@ class UangmuDatabase private constructor(context: Context) :
             evidences = evidences,
             paymentRail = if (railIdx >= 0 && !c.isNull(railIdx)) c.getString(railIdx) else null,
             sourcePocket = if (pocketIdx >= 0 && !c.isNull(pocketIdx)) c.getString(pocketIdx) else null,
-            whatPriority = if (prioIdx >= 0 && !c.isNull(prioIdx)) c.getInt(prioIdx) else FieldPriority.NOTIF_FACT
+            destinationPocket = if (destPocketIdx >= 0 && !c.isNull(destPocketIdx)) c.getString(destPocketIdx) else null,
+            whatPriority = if (prioIdx >= 0 && !c.isNull(prioIdx)) c.getInt(prioIdx) else FieldPriority.NOTIF_FACT,
+            incomeDisposition = if (dispIdx >= 0 && !c.isNull(dispIdx)) {
+                IncomeDisposition.fromValue(c.getString(dispIdx))
+            } else IncomeDisposition.UNASSIGNED
         )
     }
 
-    fun listCycleEntriesWithEvidences(cycleId: String): List<SpendingEntry> {
+    fun listCycleEntriesWithEvidences(cycleId: String): List<UangmuEntry> {
         val db = readableDatabase
         val evidencesByEntry = mutableMapOf<String, MutableList<EntryEvidence>>()
 
@@ -533,7 +560,25 @@ class UangmuDatabase private constructor(context: Context) :
             }
         }
 
-        val entries = mutableListOf<SpendingEntry>()
+        val settledOutByIncomeEntry = mutableMapOf<String, Long>()
+        db.rawQuery(
+            """
+            SELECT "income_entry_id", SUM("amount")
+            FROM "receivable_settlements"
+            WHERE "income_entry_id" IS NOT NULL
+            GROUP BY "income_entry_id"
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val incId = c.getString(0)
+                if (!incId.isNullOrBlank()) {
+                    settledOutByIncomeEntry[incId] = c.getLong(1)
+                }
+            }
+        }
+
+        val entries = mutableListOf<UangmuEntry>()
         db.rawQuery(
             """SELECT * FROM "spending_entries" WHERE "cycle_id" = ? ORDER BY "occurred_at" DESC""",
             arrayOf(cycleId)
@@ -545,7 +590,8 @@ class UangmuDatabase private constructor(context: Context) :
                     readEntryFromCursor(c, evidencesByEntry[id].orEmpty()).copy(
                         lentTotal = lent.first,
                         lentSettled = lent.second,
-                        lentActive = lent.third
+                        lentActive = lent.third,
+                        settledOutTotal = settledOutByIncomeEntry[id] ?: 0L
                     )
                 )
             }
@@ -553,7 +599,7 @@ class UangmuDatabase private constructor(context: Context) :
         return entries
     }
 
-    fun insertSpendingEntry(entry: SpendingEntry) {
+    fun insertEntry(entry: UangmuEntry) {
         val cv = ContentValues().apply {
             put("id", entry.id)
             put("cycle_id", entry.cycleId)
@@ -570,7 +616,9 @@ class UangmuDatabase private constructor(context: Context) :
             put("note", entry.note)
             put("payment_rail", entry.paymentRail)
             put("source_pocket", entry.sourcePocket)
+            put("destination_pocket", entry.destinationPocket)
             put("what_priority", entry.whatPriority)
+            put("income_disposition", entry.incomeDisposition.value)
             put("created_at", entry.createdAt)
             put("updated_at", entry.updatedAt)
         }
@@ -607,7 +655,7 @@ class UangmuDatabase private constructor(context: Context) :
         ).use { c ->
             while (c.moveToNext()) evidences.add(readEvidenceFromCursor(c))
         }
-        var base: SpendingEntry? = null
+        var base: UangmuEntry? = null
         db.rawQuery(
             """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
             arrayOf(entryId)
@@ -617,6 +665,8 @@ class UangmuDatabase private constructor(context: Context) :
         val current = base ?: return
         val projected = EntryProjector.project(current, evidences)
         val cv = ContentValues().apply {
+            put("direction", projected.direction.value)
+            put("kind", projected.kind.value)
             put("amount", projected.amount)
             put("merchant", projected.merchant)
             put("occurred_at", projected.occurredAt)
@@ -626,10 +676,54 @@ class UangmuDatabase private constructor(context: Context) :
             put("user_edited", if (projected.userEdited) 1 else 0)
             put("payment_rail", projected.paymentRail)
             put("source_pocket", projected.sourcePocket)
+            put("destination_pocket", projected.destinationPocket)
             put("what_priority", projected.whatPriority)
             put("updated_at", IdrAndWib.nowIsoUtc())
         }
         db.update("spending_entries", cv, "id = ?", arrayOf(entryId))
+    }
+
+    private fun rollbackSettlementsForIncomeEntryInTx(db: SQLiteDatabase, incomeEntryId: String) {
+        val settlements = mutableListOf<Pair<String, Long>>()
+        db.rawQuery(
+            """SELECT "receivable_id", "amount" FROM "receivable_settlements" WHERE "income_entry_id" = ?""",
+            arrayOf(incomeEntryId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                settlements.add(c.getString(0) to c.getLong(1))
+            }
+        }
+        if (settlements.isEmpty()) return
+        val now = IdrAndWib.nowIsoUtc()
+        for ((receivableId, amount) in settlements) {
+            var total = 0L
+            var settled = 0L
+            var status = ReceivableStatus.ACTIVE.value
+            var found = false
+            db.rawQuery(
+                """SELECT "amount_total", "amount_settled", "status" FROM "receivables" WHERE "id" = ? LIMIT 1""",
+                arrayOf(receivableId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    total = c.getLong(0)
+                    settled = c.getLong(1)
+                    status = c.getString(2)
+                    found = true
+                }
+            }
+            if (!found) continue
+            val newSettled = max(0L, settled - amount)
+            val newStatus = if (status == ReceivableStatus.SETTLED.value && newSettled < total) {
+                ReceivableStatus.ACTIVE.value
+            } else status
+            val rCv = ContentValues().apply {
+                put("amount_settled", newSettled)
+                put("status", newStatus)
+                put("updated_at", now)
+            }
+            db.update("receivables", rCv, "id = ?", arrayOf(receivableId))
+        }
+        db.delete("receivable_settlements", "income_entry_id = ?", arrayOf(incomeEntryId))
     }
 
     fun attachEvidenceAndReproject(entryId: String, ev: EntryEvidence) {
@@ -657,7 +751,7 @@ class UangmuDatabase private constructor(context: Context) :
             ).use { c ->
                 while (c.moveToNext()) evidences.add(readEvidenceFromCursor(c))
             }
-            var current: SpendingEntry? = null
+            var current: UangmuEntry? = null
             db.rawQuery(
                 """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
                 arrayOf(entryId)
@@ -744,18 +838,109 @@ class UangmuDatabase private constructor(context: Context) :
     }
 
     fun setEntryStatus(entryId: String, status: EntryStatus) {
-        val cv = ContentValues().apply {
-            put("status", status.value)
-            put("updated_at", IdrAndWib.nowIsoUtc())
-        }
-        writableDatabase.update("spending_entries", cv, "id = ?", arrayOf(entryId))
-        bumpVersion()
-    }
-
-    fun deleteSpendingEntry(entryId: String) {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            if (status == EntryStatus.DISPUTED) {
+                rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            }
+            val cv = ContentValues().apply {
+                put("status", status.value)
+                put("updated_at", IdrAndWib.nowIsoUtc())
+            }
+            db.update("spending_entries", cv, "id = ?", arrayOf(entryId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun setEntryIncomeDisposition(entryId: String, disposition: IncomeDisposition) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (disposition != IncomeDisposition.RECEIVABLE_REPAYMENT) {
+                rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            }
+            val cv = ContentValues().apply {
+                put("income_disposition", disposition.value)
+                put("updated_at", IdrAndWib.nowIsoUtc())
+            }
+            db.update("spending_entries", cv, "id = ?", arrayOf(entryId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun reclassifyEntryKind(entryId: String, newKind: TransactionKind) {
+        val db = writableDatabase
+        val now = IdrAndWib.nowIsoUtc()
+        db.beginTransaction()
+        try {
+            var current: UangmuEntry? = null
+            db.rawQuery(
+                """SELECT * FROM "spending_entries" WHERE "id" = ? LIMIT 1""",
+                arrayOf(entryId)
+            ).use { c ->
+                if (c.moveToFirst()) current = readEntryFromCursor(c, emptyList())
+            }
+            val entry = current ?: return
+            if (newKind != TransactionKind.INCOME) {
+                rollbackSettlementsForIncomeEntryInTx(db, entryId)
+            }
+            val nextDirection = when (newKind) {
+                TransactionKind.INCOME -> TransactionDirection.IN
+                TransactionKind.EXPENSE -> TransactionDirection.OUT
+                TransactionKind.TRANSFER -> entry.direction
+            }
+            val sparse = EvidenceClaims(
+                kind = FieldClaim(newKind.value, FieldPriority.USER_EXPLICIT),
+                direction = FieldClaim(nextDirection.value, FieldPriority.USER_EXPLICIT)
+            )
+            val label = when (newKind) {
+                TransactionKind.EXPENSE -> "Pengeluaran"
+                TransactionKind.INCOME -> "Uang Masuk"
+                TransactionKind.TRANSFER -> "Transfer"
+            }
+            val ev = EntryEvidence(
+                id = UUID.randomUUID().toString(),
+                entryId = entryId,
+                handlerId = "manual",
+                channel = EvidenceChannel.MANUAL,
+                externalTxId = null,
+                amount = entry.amount,
+                merchant = entry.merchant,
+                occurredAt = entry.occurredAt,
+                rawSummary = "Fortifikasi manual · jenis: $label",
+                rawPayload = ClaimsCodec.encode(sparse),
+                createdAt = now,
+                archetypeId = "manual.fortification",
+                claims = sparse
+            )
+            db.insertOrThrow("entry_evidences", null, buildEvidenceCv(ev))
+            reprojectEntryInTx(db, entryId)
+            if (newKind != TransactionKind.INCOME) {
+                val resetCv = ContentValues().apply {
+                    put("income_disposition", IncomeDisposition.UNASSIGNED.value)
+                    put("updated_at", now)
+                }
+                db.update("spending_entries", resetCv, "id = ?", arrayOf(entryId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+    }
+
+    fun deleteEntry(entryId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            rollbackSettlementsForIncomeEntryInTx(db, entryId)
             val clearRef = ContentValues().apply { putNull("linked_entry_id") }
             db.update("handler_signal_logs", clearRef, "linked_entry_id = ?", arrayOf(entryId))
             db.delete("spending_entries", "id = ?", arrayOf(entryId))
@@ -819,7 +1004,9 @@ class UangmuDatabase private constructor(context: Context) :
                 putNull("note")
                 putNull("payment_rail")
                 putNull("source_pocket")
+                putNull("destination_pocket")
                 put("what_priority", FieldPriority.NOTIF_FACT)
+                put("income_disposition", IncomeDisposition.UNASSIGNED.value)
                 put("created_at", now)
                 put("updated_at", now)
             }
@@ -900,7 +1087,7 @@ class UangmuDatabase private constructor(context: Context) :
         }
         writableDatabase.delete("handler_signal_logs", "id = ?", arrayOf(logId))
         if (deleteLinkedEntry && linkedId != null) {
-            deleteSpendingEntry(linkedId!!)
+            deleteEntry(linkedId!!)
         } else {
             bumpVersion()
         }
@@ -1178,6 +1365,7 @@ class UangmuDatabase private constructor(context: Context) :
         receivableId: String,
         amount: Long,
         signalLogId: String? = null,
+        incomeEntryId: String? = null,
         note: String? = null
     ) {
         if (amount <= 0L) return
@@ -1209,6 +1397,7 @@ class UangmuDatabase private constructor(context: Context) :
                 put("receivable_id", receivableId)
                 put("amount", applied)
                 put("signal_log_id", signalLogId)
+                put("income_entry_id", incomeEntryId)
                 put("note", note?.trim()?.takeIf { it.isNotEmpty() })
                 put("created_at", now)
             }
@@ -1220,6 +1409,14 @@ class UangmuDatabase private constructor(context: Context) :
                 put("updated_at", now)
             }
             db.update("receivables", rCv, "id = ?", arrayOf(receivableId))
+
+            if (incomeEntryId != null) {
+                val incCv = ContentValues().apply {
+                    put("income_disposition", IncomeDisposition.RECEIVABLE_REPAYMENT.value)
+                    put("updated_at", now)
+                }
+                db.update("spending_entries", incCv, "id = ?", arrayOf(incomeEntryId))
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -1243,7 +1440,7 @@ class UangmuDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "uangmu_native.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
 
         @Volatile
         private var instance: UangmuDatabase? = null

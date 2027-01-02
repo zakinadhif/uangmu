@@ -65,7 +65,9 @@ object BankJagoHandler : SpendHandler {
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
                     what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
-                    sourcePocket = FieldClaim(pocketName, FieldPriority.NOTIF_FACT)
+                    sourcePocket = FieldClaim(pocketName, FieldPriority.NOTIF_FACT),
+                    kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
                 )
             )
         },
@@ -115,7 +117,9 @@ object BankJagoHandler : SpendHandler {
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
                     what = FieldClaim(partner, FieldPriority.RAIL_FALLBACK),
-                    paymentRail = FieldClaim(partner, FieldPriority.NOTIF_FACT)
+                    paymentRail = FieldClaim(partner, FieldPriority.NOTIF_FACT),
+                    kind = FieldClaim(kind.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
                 )
             )
         },
@@ -162,7 +166,9 @@ object BankJagoHandler : SpendHandler {
                 claims = EvidenceClaims(
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                    what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, FieldPriority.NOTIF_FACT))
+                    what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, FieldPriority.NOTIF_FACT)),
+                    kind = FieldClaim(kind.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
                 )
             )
         }
@@ -405,7 +411,9 @@ object BankJagoHandler : SpendHandler {
                 terminalId = terminalId?.let { FieldClaim(it, p) },
                 acquirer = acquirer?.let { FieldClaim(it, p) },
                 merchantLocation = merchantLocation?.let { FieldClaim(it, p) },
-                tipAmount = tipAmount?.let { FieldClaim(it, p) }
+                tipAmount = tipAmount?.let { FieldClaim(it, p) },
+                kind = FieldClaim(kind.value, p),
+                direction = FieldClaim(TransactionDirection.OUT.value, p)
             )
 
             return HandlerParseResult.Parsed(
@@ -466,7 +474,9 @@ object BankJagoHandler : SpendHandler {
                         occurredAt = FieldClaim(occurredAt, p),
                         what = FieldClaim("$fromPocket → $toPocket", p),
                         sourcePocket = FieldClaim(fromPocket, p),
-                        destinationPocket = FieldClaim(toPocket, p)
+                        destinationPocket = FieldClaim(toPocket, p),
+                        kind = FieldClaim(TransactionKind.TRANSFER.value, p),
+                        direction = FieldClaim(TransactionDirection.OUT.value, p)
                     )
                 )
             )
@@ -502,7 +512,9 @@ object BankJagoHandler : SpendHandler {
                     claims = EvidenceClaims(
                         amount = FieldClaim(amount, p),
                         occurredAt = FieldClaim(occurredAt, p),
-                        what = FieldClaim(merchant, p)
+                        what = FieldClaim(merchant, p),
+                        kind = FieldClaim(kind.value, p),
+                        direction = FieldClaim(TransactionDirection.IN.value, p)
                     )
                 )
             )

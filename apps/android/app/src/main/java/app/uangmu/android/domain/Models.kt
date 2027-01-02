@@ -40,7 +40,9 @@ data class EvidenceClaims(
     val acquirer: FieldClaim<String>? = null,
     val merchantLocation: FieldClaim<String>? = null,
     val tipAmount: FieldClaim<Long>? = null,
-    val note: FieldClaim<String>? = null
+    val note: FieldClaim<String>? = null,
+    val kind: FieldClaim<String>? = null,
+    val direction: FieldClaim<String>? = null
 ) {
     fun isEmpty(): Boolean =
         amount == null &&
@@ -55,7 +57,9 @@ data class EvidenceClaims(
             acquirer == null &&
             merchantLocation == null &&
             tipAmount == null &&
-            note == null
+            note == null &&
+            kind == null &&
+            direction == null
 }
 
 enum class EvidenceChannel(val value: String) {
@@ -87,6 +91,17 @@ enum class TransactionKind(val value: String) {
     companion object {
         fun fromValue(raw: String): TransactionKind =
             entries.firstOrNull { it.value == raw } ?: EXPENSE
+    }
+}
+
+enum class IncomeDisposition(val value: String) {
+    UNASSIGNED("unassigned"),
+    CYCLE_TOPUP("cycle_topup"),
+    RECEIVABLE_REPAYMENT("receivable_repayment");
+
+    companion object {
+        fun fromValue(raw: String?): IncomeDisposition =
+            entries.firstOrNull { it.value == raw } ?: UNASSIGNED
     }
 }
 
@@ -131,6 +146,7 @@ data class ReceivableSettlement(
     val receivableId: String,
     val amount: Long,
     val signalLogId: String?,
+    val incomeEntryId: String? = null,
     val note: String?,
     val createdAt: String
 )
@@ -244,7 +260,7 @@ data class EntryEvidence(
     val claims: EvidenceClaims = EvidenceClaims()
 )
 
-data class SpendingEntry(
+data class UangmuEntry(
     val id: String,
     val cycleId: String,
     val handlerId: String,
@@ -263,13 +279,24 @@ data class SpendingEntry(
     val evidences: List<EntryEvidence> = emptyList(),
     val paymentRail: String? = null,
     val sourcePocket: String? = null,
+    val destinationPocket: String? = null,
     val whatPriority: Int = FieldPriority.NOTIF_FACT,
+    val incomeDisposition: IncomeDisposition = IncomeDisposition.UNASSIGNED,
     val lentTotal: Long = 0L,
     val lentSettled: Long = 0L,
-    val lentActive: Long = 0L
+    val lentActive: Long = 0L,
+    val settledOutTotal: Long = 0L
 ) {
     val needsContext: Boolean
         get() = whatPriority <= FieldPriority.RAIL_FALLBACK
+
+    val isPendingIncome: Boolean
+        get() = kind == TransactionKind.INCOME &&
+            status == EntryStatus.ACTIVE &&
+            incomeDisposition == IncomeDisposition.UNASSIGNED
+
+    val remainingUnlinkedIncome: Long
+        get() = if (kind == TransactionKind.INCOME) maxOf(0L, amount - settledOutTotal) else 0L
 }
 
 data class HandlerSignalLog(
@@ -353,5 +380,6 @@ data class RunwaySnapshot(
     val savingsShortfall: Long,
     val health: RunwayHealthState,
     val dailySummaries: Map<String, DayRunwaySummary> = emptyMap(),
-    val entryImpacts: Map<String, EntryOverspendImpact> = emptyMap()
+    val entryImpacts: Map<String, EntryOverspendImpact> = emptyMap(),
+    val addedIncomeFunds: Long = 0L
 )

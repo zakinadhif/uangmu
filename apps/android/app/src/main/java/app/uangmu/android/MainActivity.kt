@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.uangmu.android.data.IngestionRepository
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.ReceivableStatus
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SignalReparseOutcome
@@ -36,7 +37,7 @@ import app.uangmu.android.service.ListenerHealthWorker
 import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.ui.components.DailySummarySheet
 import app.uangmu.android.ui.components.EntryDetailSheet
-import app.uangmu.android.ui.components.ManualSpendSheet
+import app.uangmu.android.ui.components.ManualEntrySheet
 import app.uangmu.android.ui.components.ReceivablesSheet
 import app.uangmu.android.ui.screens.HandlerDetailScreen
 import app.uangmu.android.ui.screens.HomeScreen
@@ -339,9 +340,22 @@ private fun UangmuApp() {
                     summaryIsAutoPopup = false
                 },
                 onStartNewCycle = ::startFreshCycleFromCurrent,
+                activeReceivables = activeReceivables,
                 activeReceivablesTotal = activeReceivables.sumOf { it.remainingAmount },
                 activeReceivablesCount = activeReceivables.size,
-                onOpenReceivables = { receivablesSheetOpen = true }
+                onOpenReceivables = { receivablesSheetOpen = true },
+                onMarkIncomeTopUp = { id ->
+                    repo.db.setEntryIncomeDisposition(id, IncomeDisposition.CYCLE_TOPUP)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onReclassifyEntryKind = { id, kind ->
+                    repo.db.reclassifyEntryKind(id, kind)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onLinkIncomeEntryToReceivable = { incomeEntryId, recId, amt ->
+                    repo.db.recordReceivableRepayment(recId, amt, incomeEntryId = incomeEntryId)
+                    UangmuRunwayWidget.refreshAll(context)
+                }
             )
             AppScreen.SETTINGS -> SettingsScreen(
                 cycle = cycle,
@@ -461,10 +475,10 @@ private fun UangmuApp() {
         }
 
         if (manualSheetOpen) {
-            ManualSpendSheet(
+            ManualEntrySheet(
                 onDismiss = { manualSheetOpen = false },
-                onSave = { amount, merchant, note ->
-                    repo.recordManualSpend(amount, merchant, note)
+                onSave = { kind, amount, merchant, note, incomeDisposition ->
+                    repo.recordManualEntry(kind, amount, merchant, note, incomeDisposition)
                 }
             )
         }
@@ -474,6 +488,7 @@ private fun UangmuApp() {
                 entry = selectedEntry,
                 impact = snapshot.entryImpacts[selectedEntry.id],
                 receivables = receivables.filter { it.entryId == selectedEntry.id },
+                activeReceivables = activeReceivables,
                 onDismiss = { selectedEntryId = null },
                 onToggleDispute = { id, status ->
                     repo.db.setEntryStatus(id, status)
@@ -487,7 +502,7 @@ private fun UangmuApp() {
                     UangmuRunwayWidget.refreshAll(context)
                 },
                 onDeleteEntry = { id ->
-                    repo.db.deleteSpendingEntry(id)
+                    repo.db.deleteEntry(id)
                     selectedEntryId = null
                     UangmuRunwayWidget.refreshAll(context)
                 },
@@ -501,6 +516,18 @@ private fun UangmuApp() {
                 },
                 onForgiveReceivable = { recId ->
                     repo.db.forgiveReceivable(recId)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onReclassifyKind = { id, kind ->
+                    repo.db.reclassifyEntryKind(id, kind)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onSetIncomeDisposition = { id, disposition ->
+                    repo.db.setEntryIncomeDisposition(id, disposition)
+                    UangmuRunwayWidget.refreshAll(context)
+                },
+                onLinkIncomeToReceivable = { incomeEntryId, recId, amt ->
+                    repo.db.recordReceivableRepayment(recId, amt, incomeEntryId = incomeEntryId)
                     UangmuRunwayWidget.refreshAll(context)
                 }
             )

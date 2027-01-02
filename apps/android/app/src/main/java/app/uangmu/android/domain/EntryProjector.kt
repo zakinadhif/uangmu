@@ -53,6 +53,8 @@ object ClaimsCodec {
         addString("merchantLocation", claims.merchantLocation)
         addLong("tipAmount", claims.tipAmount)
         addString("note", claims.note)
+        addString("kind", claims.kind)
+        addString("direction", claims.direction)
 
         return "{${parts.joinToString(",")}}"
     }
@@ -90,7 +92,9 @@ object ClaimsCodec {
                 acquirer = getString("acquirer"),
                 merchantLocation = getString("merchantLocation"),
                 tipAmount = getLong("tipAmount"),
-                note = getString("note")
+                note = getString("note"),
+                kind = getString("kind"),
+                direction = getString("direction")
             )
         } catch (_: Exception) {
             EvidenceClaims()
@@ -197,7 +201,7 @@ object ClaimsCodec {
 }
 
 /**
- * Pure, handler-agnostic projector that materializes a [SpendingEntry]
+ * Pure, handler-agnostic projector that materializes a [UangmuEntry]
  * from its attached [EntryEvidence] rows using per-field integer priorities.
  */
 object EntryProjector {
@@ -239,7 +243,7 @@ object EntryProjector {
         ).second
     }
 
-    fun project(base: SpendingEntry, evidences: List<EntryEvidence>): SpendingEntry {
+    fun project(base: UangmuEntry, evidences: List<EntryEvidence>): UangmuEntry {
         if (evidences.isEmpty()) return base.copy(evidences = emptyList())
 
         val resolved = evidences.map { it to fallbackClaimsFor(it) }
@@ -251,13 +255,20 @@ object EntryProjector {
         val bestNote = pickBest(resolved.mapNotNull { (ev, c) -> c.note?.let { ev to it } }) { it.length }
         val bestPaymentRail = pickBest(resolved.mapNotNull { (ev, c) -> c.paymentRail?.let { ev to it } }) { it.length }
         val bestSourcePocket = pickBest(resolved.mapNotNull { (ev, c) -> c.sourcePocket?.let { ev to it } }) { it.length }
+        val bestDestinationPocket = pickBest(resolved.mapNotNull { (ev, c) -> c.destinationPocket?.let { ev to it } }) { it.length }
+        val bestKind = pickBest(resolved.mapNotNull { (ev, c) -> c.kind?.let { ev to it } })
+        val bestDirection = pickBest(resolved.mapNotNull { (ev, c) -> c.direction?.let { ev to it } })
 
         val occurredAt = bestOccurredAt?.value?.takeIf { it.isNotBlank() } ?: base.occurredAt
         val merchant = bestWhat?.value?.takeIf { it.isNotBlank() } ?: base.merchant
         val amount = bestAmount?.value ?: base.amount
         val whatPriority = bestWhat?.priority ?: base.whatPriority
+        val kind = bestKind?.value?.let(TransactionKind::fromValue) ?: base.kind
+        val direction = bestDirection?.value?.let(TransactionDirection::fromValue) ?: base.direction
 
         return base.copy(
+            direction = direction,
+            kind = kind,
             amount = amount,
             merchant = merchant,
             occurredAt = occurredAt,
@@ -266,6 +277,7 @@ object EntryProjector {
             note = bestNote?.value?.takeIf { it.isNotBlank() },
             paymentRail = bestPaymentRail?.value?.takeIf { it.isNotBlank() },
             sourcePocket = bestSourcePocket?.value?.takeIf { it.isNotBlank() },
+            destinationPocket = bestDestinationPocket?.value?.takeIf { it.isNotBlank() },
             whatPriority = whatPriority,
             userEdited = evidences.any { it.channel == EvidenceChannel.MANUAL },
             evidences = evidences

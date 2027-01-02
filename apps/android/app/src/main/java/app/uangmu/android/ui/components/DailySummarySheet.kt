@@ -36,9 +36,10 @@ import androidx.compose.ui.unit.sp
 import app.uangmu.android.domain.DayRunwaySummary
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.RunwaySnapshot
-import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import app.uangmu.android.ui.theme.UangmuColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,7 +47,7 @@ import app.uangmu.android.ui.theme.UangmuColors
 fun DailySummarySheet(
     summary: DayRunwaySummary,
     snapshot: RunwaySnapshot,
-    dayEntries: List<SpendingEntry>,
+    dayEntries: List<UangmuEntry>,
     isAutoPopup: Boolean,
     onDismiss: () -> Unit
 ) {
@@ -54,6 +55,13 @@ fun DailySummarySheet(
     val activeExpenses = dayEntries
         .filter { it.kind == TransactionKind.EXPENSE && it.status == EntryStatus.ACTIVE }
         .sortedByDescending { it.occurredAt }
+    val dayTopUpTotal = dayEntries
+        .filter {
+            it.kind == TransactionKind.INCOME &&
+                it.status == EntryStatus.ACTIVE &&
+                it.incomeDisposition == IncomeDisposition.CYCLE_TOPUP
+        }
+        .sumOf { it.amount }
 
     val (chipLabel, chipColor, chipBg) = when {
         summary.futureAllowanceHit > 0L -> Triple("Lewat batas", UangmuColors.EatingSavings, UangmuColors.EatingSavingsBg)
@@ -147,6 +155,15 @@ fun DailySummarySheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = UangmuColors.InkMuted
             )
+            if (dayTopUpTotal > 0L) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "+${IdrAndWib.formatIdr(dayTopUpTotal)} tambahan dana hari ini",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = UangmuColors.Healthy
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(

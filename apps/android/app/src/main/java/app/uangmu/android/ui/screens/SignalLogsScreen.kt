@@ -400,7 +400,7 @@ fun SignalLogsScreen(
                                             Text("Parse ulang", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
-                                    if (item.outcome == "income" && item.amount != null && item.id !in settledSignalLogIds) {
+                                    if (item.outcome == "income" && item.linkedEntryId == null && item.amount != null && item.id !in settledSignalLogIds) {
                                         val candidates = ReceivableMatcher.findCandidates(item.amount, activeReceivables)
                                         if (candidates.isNotEmpty()) {
                                             val top = candidates.first()
@@ -587,7 +587,7 @@ fun SignalLogsScreen(
             text = {
                 Text(
                     if (target.linkedEntryId != null) {
-                        "Log ini terhubung ke sebuah pengeluaran. Pengeluaran terkait juga akan dihapus dari daftar belanja dan hitungan harian."
+                        "Log ini terhubung ke sebuah transaksi. Transaksi terkait juga akan dihapus dari daftar dan hitungan harian."
                     } else {
                         "Log \"${target.rawSummary}\" akan dihapus dari riwayat handler."
                     }

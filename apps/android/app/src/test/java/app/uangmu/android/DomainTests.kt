@@ -19,6 +19,7 @@ import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerRole
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.InputChannel
 import app.uangmu.android.domain.ListenerDiagnostics
@@ -37,9 +38,9 @@ import app.uangmu.android.domain.SignalReparseOutcome
 import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.SlotTemplateCompiler
 import app.uangmu.android.domain.SpendHandler
-import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -422,7 +423,7 @@ class DomainTests {
 
     @Test
     fun reconcilesDelayedEmailNonTimingAndNeverSameChannel() {
-        val existing = SpendingEntry(
+        val existing = UangmuEntry(
             id = "e1",
             cycleId = "c1",
             handlerId = "bank-jago",
@@ -615,7 +616,7 @@ class DomainTests {
         time: String = "05:00:00.000Z",
         kind: TransactionKind = TransactionKind.EXPENSE,
         status: EntryStatus = EntryStatus.ACTIVE
-    ) = SpendingEntry(
+    ) = UangmuEntry(
         id = id,
         cycleId = "c1",
         handlerId = "bank-jago",
@@ -1726,7 +1727,7 @@ class DomainTests {
         assertEquals("gopay.notif.topup_id", tuIdSig.archetypeId)
         assertEquals("GoPay", tuIdSig.claims.paymentRail?.value)
 
-        // Incoming product credit ID (observed)
+        // Incoming product credit ID from pocket/wallet (observed) -> TRANSFER with destinationPocket
         val incProductId = GoPayHandler.parseNotification(
             RawNotificationInput(
                 id = "gp-in-1",
@@ -1738,12 +1739,14 @@ class DomainTests {
         )
         assertTrue(incProductId is HandlerParseResult.Parsed)
         val incProdSig = (incProductId as HandlerParseResult.Parsed).signal
-        assertEquals(TransactionKind.INCOME, incProdSig.kind)
+        assertEquals(TransactionKind.TRANSFER, incProdSig.kind)
         assertEquals(TransactionDirection.IN, incProdSig.direction)
         assertEquals(92_000L, incProdSig.amount)
         assertEquals("Tabungan by Jago", incProdSig.merchant)
+        assertEquals("Tabungan by Jago", incProdSig.destinationPocket)
         assertEquals("gopay.notif.incoming_id", incProdSig.archetypeId)
         assertEquals("GoPay", incProdSig.claims.paymentRail?.value)
+        assertEquals(FieldPriority.RAIL_FALLBACK, incProdSig.claims.what?.priority)
 
         // Unobserved formats must stay Unparsed (strict no-synthetic-archetype rule)
         val unobservedInputs = listOf(
@@ -1841,9 +1844,10 @@ class DomainTests {
         val res3 = SignalReparser.reparse(logGopayIncoming)
         assertTrue(res3 is SignalReparseOutcome.Parsed)
         val sig3 = (res3 as SignalReparseOutcome.Parsed).signal
-        assertEquals(TransactionKind.INCOME, sig3.kind)
+        assertEquals(TransactionKind.TRANSFER, sig3.kind)
         assertEquals(92_000L, sig3.amount)
         assertEquals("Tabungan by Jago", sig3.merchant)
+        assertEquals("Tabungan by Jago", sig3.destinationPocket)
 
         val logGopayTopup = HandlerSignalLog(
             id = "rep-4",
@@ -2173,5 +2177,306 @@ class DomainTests {
             failed = true
         }
         assertTrue("Expected IllegalArgumentException for duplicate slot", failed)
+    }
+
+    @Test
+    fun roundTripsKindAndDirectionClaimsAndRespectsPriorityOverride() {
+        val original = EvidenceClaims(
+            amount = FieldClaim(50_000L, FieldPriority.BANK_RECEIPT_FACT),
+            kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.BANK_RECEIPT_FACT),
+            direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT),
+            destinationPocket = FieldClaim("GoPay Tabungan", FieldPriority.BANK_RECEIPT_FACT)
+        )
+        val decoded = ClaimsCodec.decode(ClaimsCodec.encode(original))
+        assertEquals(original, decoded)
+
+        val base = mkEntry("k1", 50_000L, "2027-01-01", kind = TransactionKind.EXPENSE)
+        val notifEv = EntryEvidence(
+            id = "ev-n", entryId = "k1", handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 50_000L, merchant = "JOHN DOE",
+            occurredAt = "2027-01-01T05:00:00.000Z", rawSummary = "n", rawPayload = "{}",
+            createdAt = "2027-01-01T05:00:00.000Z", archetypeId = "bank_jago.notif.paid_to_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(50_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                kind = FieldClaim(TransactionKind.EXPENSE.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val emailEv = EntryEvidence(
+            id = "ev-e", entryId = "k1", handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL, externalTxId = "TX-1",
+            amount = 50_000L, merchant = "JOHN DOE",
+            occurredAt = "2027-01-01T05:00:00.000Z", rawSummary = "e", rawPayload = "{}",
+            createdAt = "2027-01-01T06:00:00.000Z", archetypeId = "bank_jago.email.tx_summary",
+            claims = EvidenceClaims(
+                amount = FieldClaim(50_000L, FieldPriority.BANK_RECEIPT_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.BANK_RECEIPT_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val afterEmail = EntryProjector.project(base, listOf(notifEv, emailEv))
+        assertEquals(TransactionKind.TRANSFER, afterEmail.kind)
+
+        val manualEv = EntryEvidence(
+            id = "ev-m", entryId = "k1", handlerId = "manual",
+            channel = EvidenceChannel.MANUAL, externalTxId = null,
+            amount = 50_000L, merchant = "JOHN DOE",
+            occurredAt = "2027-01-01T05:00:00.000Z", rawSummary = "m", rawPayload = "{}",
+            createdAt = "2027-01-01T05:30:00.000Z", archetypeId = "manual.fortification",
+            claims = EvidenceClaims(
+                kind = FieldClaim(TransactionKind.EXPENSE.value, FieldPriority.USER_EXPLICIT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.USER_EXPLICIT)
+            )
+        )
+        val afterManual = EntryProjector.project(base, listOf(notifEv, manualEv, emailEv))
+        assertEquals(TransactionKind.EXPENSE, afterManual.kind)
+
+        // Legacy claimless evidence preserves base.kind and base.direction
+        val legacyEv = EntryEvidence(
+            id = "ev-leg", entryId = "k1", handlerId = "bank-jago",
+            channel = EvidenceChannel.EMAIL, externalTxId = null,
+            amount = 50_000L, merchant = "Old Store",
+            occurredAt = "2027-01-01T05:00:00.000Z", rawSummary = "leg", rawPayload = "{}",
+            createdAt = "2027-01-01T05:00:00.000Z"
+        )
+        val legacyBase = base.copy(kind = TransactionKind.INCOME, direction = TransactionDirection.IN)
+        val afterLegacy = EntryProjector.project(legacyBase, listOf(legacyEv))
+        assertEquals(TransactionKind.INCOME, afterLegacy.kind)
+        assertEquals(TransactionDirection.IN, afterLegacy.direction)
+    }
+
+    @Test
+    fun parsesGoPayNonPocketIncomingAsIncome() {
+        val res = GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "gp-in-budi",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Anda telah menerima Budi sebanyak Rp50.000.",
+                postedAt = "2027-01-01T15:01:52.495Z"
+            )
+        )
+        assertTrue(res is HandlerParseResult.Parsed)
+        val sig = (res as HandlerParseResult.Parsed).signal
+        assertEquals(TransactionKind.INCOME, sig.kind)
+        assertEquals(TransactionDirection.IN, sig.direction)
+        assertEquals(50_000L, sig.amount)
+        assertEquals("Budi", sig.merchant)
+        assertNull(sig.destinationPocket)
+        assertEquals(FieldPriority.NOTIF_FACT, sig.claims.what?.priority)
+    }
+
+    @Test
+    fun reconcilesComplementaryTransferBurstAndRejectsDuplicateArchetype() {
+        val topupSig = (GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "burst-1",
+                packageName = "com.gojek.gopay",
+                title = "Top up berhasil",
+                text = "Top up Rp92.000 via BNI udah masuk.",
+                postedAt = "2027-01-01T15:01:52.340Z"
+            )
+        ) as HandlerParseResult.Parsed).signal
+
+        val incomingSig = (GoPayHandler.parseNotification(
+            RawNotificationInput(
+                id = "burst-2",
+                packageName = "com.gojek.gopay",
+                title = "GoPay",
+                text = "Anda telah menerima Tabungan by Jago sebanyak Rp92.000.",
+                postedAt = "2027-01-01T15:01:52.495Z"
+            )
+        ) as HandlerParseResult.Parsed).signal
+
+        fun toEv(entryId: String, evId: String, sig: ParsedSignal, createdAt: String) = EntryEvidence(
+            id = evId, entryId = entryId, handlerId = sig.handlerId, channel = sig.channel,
+            externalTxId = sig.externalTxId, amount = sig.amount, merchant = sig.merchant,
+            occurredAt = sig.occurredAt, rawSummary = sig.rawSummary, rawPayload = sig.rawPayload,
+            createdAt = createdAt, archetypeId = sig.archetypeId, claims = sig.claims
+        )
+
+        // Order 1: topup arrives first, incoming merges into it
+        val topupEv1 = toEv("b1", "ev-t1", topupSig, topupSig.occurredAt)
+        val entryTopupFirst = EntryProjector.project(
+            mkEntry("b1", 92_000L, "2027-01-01", kind = TransactionKind.TRANSFER)
+                .copy(handlerId = "gopay", direction = TransactionDirection.IN),
+            listOf(topupEv1)
+        )
+        val match1 = Reconciler.findMatchingEntry(
+            "c1", incomingSig, listOf(entryTopupFirst),
+            incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
+        )
+        assertEquals("complementary_transfer_pair", match1?.reason)
+        val projected1 = EntryProjector.project(entryTopupFirst, listOf(topupEv1, toEv("b1", "ev-i1", incomingSig, incomingSig.occurredAt)))
+        assertEquals("Top up via BNI", projected1.merchant)
+        assertEquals("Tabungan by Jago", projected1.destinationPocket)
+
+        // Order 2: incoming arrives first, topup merges into it
+        val incomingEv2 = toEv("b2", "ev-i2", incomingSig, incomingSig.occurredAt)
+        val entryIncomingFirst = EntryProjector.project(
+            mkEntry("b2", 92_000L, "2027-01-01", kind = TransactionKind.TRANSFER)
+                .copy(handlerId = "gopay", direction = TransactionDirection.IN),
+            listOf(incomingEv2)
+        )
+        val match2 = Reconciler.findMatchingEntry(
+            "c1", topupSig, listOf(entryIncomingFirst),
+            incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
+        )
+        assertEquals("complementary_transfer_pair", match2?.reason)
+        val projected2 = EntryProjector.project(entryIncomingFirst, listOf(incomingEv2, toEv("b2", "ev-t2", topupSig, topupSig.occurredAt)))
+        assertEquals("Top up via BNI", projected2.merchant)
+        assertEquals("Tabungan by Jago", projected2.destinationPocket)
+
+        // Same archetypeId duplicate must NOT merge
+        val dupTopup = topupSig.copy(occurredAt = "2027-01-01T15:01:55.000Z")
+        assertNull(
+            Reconciler.findMatchingEntry(
+                "c1", dupTopup, listOf(entryTopupFirst),
+                incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
+            )
+        )
+    }
+
+    @Test
+    fun reconcilesTransferModeAPocketAndModeBLegPairs() {
+        val jagoNotifEv = EntryEvidence(
+            id = "jn-1", entryId = "t1", handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 104_000L, merchant = "Dari GoPay Tabungan",
+            occurredAt = "2027-01-01T15:06:00.490Z", rawSummary = "jago notif", rawPayload = "{}",
+            createdAt = "2027-01-01T15:06:00.490Z", archetypeId = "bank_jago.notif.pocket_out_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(104_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                occurredAt = FieldClaim("2027-01-01T15:06:00.490Z", FieldPriority.NOTIF_TIMESTAMP),
+                what = FieldClaim("Dari GoPay Tabungan", FieldPriority.NOTIF_FACT),
+                sourcePocket = FieldClaim("GoPay Tabungan", FieldPriority.NOTIF_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val jagoEntry = EntryProjector.project(
+            mkEntry("t1", 104_000L, "2027-01-01", kind = TransactionKind.TRANSFER),
+            listOf(jagoNotifEv)
+        )
+
+        // Mode A: source_pocket match enriches destinationPocket
+        val pocketEmailSig = ParsedSignal(
+            handlerId = "bank-jago", channel = EvidenceChannel.EMAIL,
+            amount = 104_000L, direction = TransactionDirection.OUT, kind = TransactionKind.TRANSFER,
+            merchant = "GoPay Tabungan → Main Pocket", occurredAt = "2027-01-01T15:10:00.000Z",
+            sourcePocket = "GoPay Tabungan", destinationPocket = "Main Pocket",
+            rawSummary = "email", rawPayload = "{}", archetypeId = "bank_jago.email.pocket_move_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(104_000L, FieldPriority.BANK_RECEIPT_FACT),
+                sourcePocket = FieldClaim("GoPay Tabungan", FieldPriority.BANK_RECEIPT_FACT),
+                destinationPocket = FieldClaim("Main Pocket", FieldPriority.BANK_RECEIPT_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.BANK_RECEIPT_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val modeAMatch = Reconciler.findMatchingEntry("c1", pocketEmailSig, listOf(jagoEntry))
+        assertEquals("source_pocket", modeAMatch?.reason)
+
+        // Mode B: cross-account opposite-direction TRANSFER legs pair within 10 min
+        val gopayLeg = ParsedSignal(
+            handlerId = "gopay", channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            amount = 104_000L, direction = TransactionDirection.IN, kind = TransactionKind.TRANSFER,
+            merchant = "Top up via Jago", occurredAt = "2027-01-01T15:06:05.000Z",
+            rawSummary = "gopay leg", rawPayload = "{}", archetypeId = "gopay.notif.topup_id",
+            claims = EvidenceClaims(
+                amount = FieldClaim(104_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.IN.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val modeBMatch = Reconciler.findMatchingEntry(
+            "c1", gopayLeg, listOf(jagoEntry),
+            incomingRole = GoPayHandler.role, incomingPartnerAliases = GoPayHandler.partnerRailAliases
+        )
+        assertEquals("linked_transfer_pair", modeBMatch?.reason)
+
+        // Mode A: EXPENSE notif + self-recipient TRANSFER email merge and upgrade kind
+        val selfNotifEv = EntryEvidence(
+            id = "sn-1", entryId = "s1", handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION, externalTxId = null,
+            amount = 75_000L, merchant = "JOHN DOE",
+            occurredAt = "2027-01-01T15:17:47.000Z", rawSummary = "self notif", rawPayload = "{}",
+            createdAt = "2027-01-01T15:17:47.000Z", archetypeId = "bank_jago.notif.paid_to_en",
+            claims = EvidenceClaims(
+                amount = FieldClaim(75_000L, FieldPriority.BANK_NOTIF_AMOUNT),
+                what = FieldClaim("JOHN DOE", FieldPriority.NOTIF_FACT),
+                kind = FieldClaim(TransactionKind.EXPENSE.value, FieldPriority.NOTIF_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
+            )
+        )
+        val selfEntry = EntryProjector.project(
+            mkEntry("s1", 75_000L, "2027-01-01", kind = TransactionKind.EXPENSE),
+            listOf(selfNotifEv)
+        )
+        val selfEmailSig = ParsedSignal(
+            handlerId = "bank-jago", channel = EvidenceChannel.EMAIL,
+            amount = 75_000L, direction = TransactionDirection.OUT, kind = TransactionKind.TRANSFER,
+            merchant = "John Doe", occurredAt = "2027-01-01T15:18:00.000Z",
+            rawSummary = "self email", rawPayload = "{}", archetypeId = "bank_jago.email.tx_summary",
+            claims = EvidenceClaims(
+                amount = FieldClaim(75_000L, FieldPriority.BANK_RECEIPT_FACT),
+                kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.BANK_RECEIPT_FACT),
+                direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.BANK_RECEIPT_FACT)
+            )
+        )
+        val selfMatch = Reconciler.findMatchingEntry("c1", selfEmailSig, listOf(selfEntry))
+        assertEquals("attribute_fingerprint", selfMatch?.reason)
+    }
+
+    @Test
+    fun runwayEngineAppliesOnlyCycleTopUpIncomeAndHealsSavingsBuffer() {
+        val cycle = CycleConfig(
+            id = "c1",
+            startDateKey = "2026-10-01",
+            targetDateKey = "2026-10-11", // 10 days
+            totalFunds = 1_000_000L,
+            dailyTarget = 80_000L, // spendable 800k, savings 200k
+            savingsTarget = 200_000L,
+            isActive = true,
+            createdAt = "2026-10-01T00:00:00.000Z",
+            updatedAt = "2026-10-01T00:00:00.000Z"
+        )
+
+        val unassignedInc = mkEntry("u1", 500_000L, "2026-10-01", kind = TransactionKind.INCOME)
+            .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.UNASSIGNED)
+        val repaymentInc = mkEntry("r1", 300_000L, "2026-10-01", kind = TransactionKind.INCOME)
+            .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.RECEIVABLE_REPAYMENT)
+        val transfer = mkEntry("t1", 400_000L, "2026-10-01", kind = TransactionKind.TRANSFER)
+
+        val baselineSnap = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(unassignedInc, repaymentInc, transfer),
+            todayDateKey = "2026-10-02"
+        )
+        assertEquals(1_000_000L, baselineSnap.totalFunds)
+        assertEquals(0L, baselineSnap.addedIncomeFunds)
+        assertEquals(80_000L, baselineSnap.dailySummaries["2026-10-01"]?.startingAllowance)
+        assertEquals(88_889L, baselineSnap.todayAllowance) // Option A rollover of 80k across 9 remaining days
+        assertEquals(1_000_000L, baselineSnap.remainingFunds)
+
+        // Day 1 overspend eats 100k of savings -> savingsBuffer becomes 100k.
+        // Day 2 receives 190k CYCLE_TOPUP -> heals savingsBuffer back to 200k (100k),
+        // leaving 90k extra across 9 remaining days = +10k/hari -> Day 2 allowance = 90k.
+        val day1Expense = mkEntry("e1", 180_000L, "2026-10-01")
+        val day2TopUp = mkEntry("inc2", 190_000L, "2026-10-02", kind = TransactionKind.INCOME)
+            .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.CYCLE_TOPUP)
+        val healedSnap = RunwayEngine.computeRunwaySnapshot(
+            cycle,
+            listOf(day1Expense, day2TopUp, unassignedInc, repaymentInc, transfer),
+            todayDateKey = "2026-10-02"
+        )
+        assertEquals(1_190_000L, healedSnap.totalFunds)
+        assertEquals(190_000L, healedSnap.addedIncomeFunds)
+        assertEquals(80_000L, healedSnap.dailySummaries["2026-10-01"]?.startingAllowance) // Day 1 untouched
+        assertEquals(200_000L, healedSnap.remainingSavingsTarget) // healed up to plannedSavings
+        assertEquals(90_000L, healedSnap.todayAllowance)
+        assertEquals(1_010_000L, healedSnap.remainingFunds)
     }
 }

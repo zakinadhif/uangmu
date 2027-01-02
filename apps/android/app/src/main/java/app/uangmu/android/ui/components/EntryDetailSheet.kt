@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +21,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -48,11 +52,13 @@ import app.uangmu.android.domain.EntryOverspendImpact
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.EvidenceChannel
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.InlineMathEvaluator
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
-import app.uangmu.android.domain.SpendingEntry
+import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import app.uangmu.android.ui.theme.UangmuColors
 
 private fun channelLabel(channel: EvidenceChannel): String = when (channel) {
@@ -67,12 +73,13 @@ private data class TalanganDraftRow(
     val amountExpr: String
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EntryDetailSheet(
-    entry: SpendingEntry,
+    entry: UangmuEntry,
     impact: EntryOverspendImpact?,
     receivables: List<ReceivableRecord> = emptyList(),
+    activeReceivables: List<ReceivableRecord> = emptyList(),
     onDismiss: () -> Unit,
     onToggleDispute: (entryId: String, nextStatus: EntryStatus) -> Unit,
     onSaveEdit: (entryId: String, amount: Long, merchant: String, note: String?) -> Unit,
@@ -80,7 +87,10 @@ fun EntryDetailSheet(
     onDeleteEntry: (entryId: String) -> Unit,
     onSaveTalangan: (entryId: String, cycleId: String, whatLabel: String?, items: List<Pair<String, Long>>) -> Unit = { _, _, _, _ -> },
     onRepayReceivable: (receivableId: String, amount: Long) -> Unit = { _, _ -> },
-    onForgiveReceivable: (receivableId: String) -> Unit = {}
+    onForgiveReceivable: (receivableId: String) -> Unit = {},
+    onReclassifyKind: (entryId: String, kind: TransactionKind) -> Unit = { _, _ -> },
+    onSetIncomeDisposition: (entryId: String, disposition: IncomeDisposition) -> Unit = { _, _ -> },
+    onLinkIncomeToReceivable: (incomeEntryId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // Key UI state strictly on entry.id so background syncs never collapse dropdowns or exit edit mode
@@ -131,11 +141,16 @@ fun EntryDetailSheet(
             Spacer(Modifier.height(6.dp))
 
             Text(
-                text = IdrAndWib.formatIdr(entry.amount),
+                text = if (entry.kind == TransactionKind.INCOME) "+${IdrAndWib.formatIdr(entry.amount)}" else IdrAndWib.formatIdr(entry.amount),
                 fontSize = 34.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.8).sp,
-                color = if (isDisputed) UangmuColors.InkSubtle else UangmuColors.Ink,
+                color = when {
+                    isDisputed -> UangmuColors.InkSubtle
+                    entry.kind == TransactionKind.INCOME -> UangmuColors.Healthy
+                    entry.kind == TransactionKind.TRANSFER -> UangmuColors.Payday
+                    else -> UangmuColors.Ink
+                },
                 textDecoration = if (isDisputed) TextDecoration.LineThrough else TextDecoration.None
             )
             Spacer(Modifier.height(4.dp))
@@ -145,6 +160,23 @@ fun EntryDetailSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = UangmuColors.Ink
             )
+            if (!entry.sourcePocket.isNullOrBlank() || !entry.destinationPocket.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = buildString {
+                        val src = entry.sourcePocket
+                        val dst = entry.destinationPocket
+                        when {
+                            !src.isNullOrBlank() && !dst.isNullOrBlank() -> append("$src → $dst")
+                            !src.isNullOrBlank() -> append("Dari: $src")
+                            !dst.isNullOrBlank() -> append("Ke: $dst")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = UangmuColors.InkMuted
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = buildString {
@@ -153,17 +185,56 @@ fun EntryDetailSheet(
                     append(IdrAndWib.formatWibTime(entry.occurredAt))
                     append(" WIB")
                     if (isDisputed) append(" · Diabaikan")
-                    else if (impact != null && impact.dailyAllowanceHit > 0L)
-                        append(" · Lewat batas -${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari")
-                    else if (impact != null && impact.futureAllowanceHit > 0L)
-                        append(" · Defisit -${IdrAndWib.formatIdr(impact.futureAllowanceHit)}")
-                    else if (impact != null && impact.absorbedBySavings > 0L)
-                        append(" · Diserap tabungan -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
-                    else append(" · Dalam jatah harian")
+                    else when (entry.kind) {
+                        TransactionKind.EXPENSE -> {
+                            if (impact != null && impact.dailyAllowanceHit > 0L)
+                                append(" · Lewat batas -${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari")
+                            else if (impact != null && impact.futureAllowanceHit > 0L)
+                                append(" · Defisit -${IdrAndWib.formatIdr(impact.futureAllowanceHit)}")
+                            else if (impact != null && impact.absorbedBySavings > 0L)
+                                append(" · Diserap tabungan -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
+                            else append(" · Dalam jatah harian")
+                        }
+                        TransactionKind.INCOME -> {
+                            when (entry.incomeDisposition) {
+                                IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana siklus")
+                                IncomeDisposition.RECEIVABLE_REPAYMENT -> append(" · Pelunasan talangan")
+                                IncomeDisposition.UNASSIGNED -> append(" · Perlu ditandai")
+                            }
+                        }
+                        TransactionKind.TRANSFER -> append(" · Transfer (tidak dihitung pengeluaran)")
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = UangmuColors.InkMuted
             )
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "JENIS TRANSAKSI",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = UangmuColors.InkMuted
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    TransactionKind.EXPENSE to "Pengeluaran",
+                    TransactionKind.INCOME to "Masuk",
+                    TransactionKind.TRANSFER to "Transfer"
+                ).forEach { (k, label) ->
+                    FilterChip(
+                        selected = entry.kind == k,
+                        onClick = { if (entry.kind != k) onReclassifyKind(entry.id, k) },
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+            }
 
             if (entry.needsContext && !editing) {
                 Spacer(Modifier.height(10.dp))
@@ -285,13 +356,86 @@ fun EntryDetailSheet(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = if (isDisputed) "Pulihkan" else "Bukan pengeluaran",
+                            text = if (isDisputed) "Pulihkan" else "Abaikan",
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
+            if (entry.kind == TransactionKind.INCOME) {
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = "PENGARUH UANG MASUK",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = UangmuColors.InkMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = entry.incomeDisposition == IncomeDisposition.CYCLE_TOPUP,
+                        onClick = { onSetIncomeDisposition(entry.id, IncomeDisposition.CYCLE_TOPUP) },
+                        label = { Text("Tambah dana siklus", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.Ink,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = entry.incomeDisposition == IncomeDisposition.UNASSIGNED,
+                        onClick = { onSetIncomeDisposition(entry.id, IncomeDisposition.UNASSIGNED) },
+                        label = { Text("Belum ditandai", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UangmuColors.SurfaceHigh,
+                            selectedLabelColor = UangmuColors.Ink
+                        )
+                    )
+                }
+                if (entry.settledOutTotal > 0L) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Ditautkan ke pelunasan: ${IdrAndWib.formatIdr(entry.settledOutTotal)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = UangmuColors.Healthy
+                    )
+                }
+                val remUnlinked = entry.remainingUnlinkedIncome
+                if (remUnlinked > 0L && activeReceivables.isNotEmpty() && !isDisputed) {
+                    val matchedCandidates = ReceivableMatcher.findCandidates(remUnlinked, activeReceivables)
+                    val orderedReceivables = if (matchedCandidates.isNotEmpty()) {
+                        matchedCandidates.map { it.receivable to it.divisorHint } +
+                            activeReceivables.filter { r -> matchedCandidates.none { it.receivable.id == r.id } }.map { it to null }
+                    } else {
+                        activeReceivables.map { it to null }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Tautkan ke talangan aktif:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = UangmuColors.InkMuted
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    orderedReceivables.forEach { (r, divisorHint) ->
+                        val applyAmount = minOf(remUnlinked, r.remainingAmount)
+                        val divSuffix = divisorHint?.let { " · 1/$it" } ?: ""
+                        OutlinedButton(
+                            onClick = { onLinkIncomeToReceivable(entry.id, r.id, applyAmount) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("${r.counterparty} (${IdrAndWib.formatIdr(r.remainingAmount)}$divSuffix)")
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+
+            if (entry.kind == TransactionKind.EXPENSE) {
             Spacer(Modifier.height(20.dp))
             Text(
                 text = "BAGI TAGIHAN / TALANGAN",
@@ -536,6 +680,7 @@ fun EntryDetailSheet(
                     Text(if (linkedActive.isEmpty()) "Nalangin / bagi tagihan?" else "Atur ulang talangan")
                 }
             }
+            }
 
             Spacer(Modifier.height(20.dp))
             Text(
@@ -631,7 +776,7 @@ fun EntryDetailSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Hapus pengeluaran permanen",
+                    text = "Hapus transaksi permanen",
                     color = UangmuColors.EatingSavings,
                     fontWeight = FontWeight.Bold
                 )
@@ -642,7 +787,7 @@ fun EntryDetailSheet(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Hapus pengeluaran?") },
+            title = { Text("Hapus transaksi?") },
             text = {
                 Text("${entry.merchant} (${IdrAndWib.formatIdr(entry.amount)}) akan dihapus permanen beserta bukti terlampirnya.")
             },

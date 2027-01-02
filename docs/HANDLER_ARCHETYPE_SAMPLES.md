@@ -64,7 +64,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `gopay.notif.paid_at_id` | `expense` | observed | `GoPay` / `Hore, kamu berhasil membayar Rp42.200 di Indomaret - gopay!` | `kind=EXPENSE`, `direction=OUT`, `amount=42200`, `merchant="Indomaret"`, `paymentRail="GoPay"` |
 | `gopay.notif.topup_id` | `transfer` | observed | `Top up berhasil` / `Top up Rp92.000 via BNI udah masuk.` | `kind=TRANSFER`, `direction=IN`, `amount=92000`, `merchant="Top up via BNI"`, `paymentRail="GoPay"` |
-| `gopay.notif.incoming_id` | `income` | observed | `GoPay` / `Anda telah menerima Tabungan by Jago sebanyak Rp92.000.` | `kind=INCOME`, `direction=IN`, `amount=92000`, `merchant="Tabungan by Jago"`, `paymentRail="GoPay"` |
+| `gopay.notif.incoming_id` | `transfer` | observed | `GoPay` / `Anda telah menerima Tabungan by Jago sebanyak Rp92.000.` | `kind=TRANSFER`, `direction=IN`, `amount=92000`, `merchant="Tabungan by Jago"`, `destinationPocket="Tabungan by Jago"`, `paymentRail="GoPay"` |
 
 ### Observed Non-Transaction Notifications (`UNPARSED`, routed to `Lainnya`)
 

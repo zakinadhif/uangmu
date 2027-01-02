@@ -42,14 +42,14 @@ import androidx.compose.ui.unit.sp
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
-import app.uangmu.android.domain.SpendingEntry
+import app.uangmu.android.domain.UangmuEntry
 import app.uangmu.android.ui.theme.UangmuColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReceivablesSheet(
     receivables: List<ReceivableRecord>,
-    entriesById: Map<String, SpendingEntry>,
+    entriesById: Map<String, UangmuEntry>,
     onDismiss: () -> Unit,
     onRepay: (receivableId: String, amount: Long) -> Unit,
     onForgive: (receivableId: String) -> Unit,

@@ -21,15 +21,16 @@ import app.uangmu.android.domain.HandlerParseResult
 import app.uangmu.android.domain.HandlerRegistry
 import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.RawNotificationInput
 import app.uangmu.android.domain.Reconciler
 import app.uangmu.android.domain.RunwayEngine
 import app.uangmu.android.domain.SignalReparseOutcome
 import app.uangmu.android.domain.SignalReparser
-import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import app.uangmu.android.service.NotificationListenerHealth
 import app.uangmu.android.widget.UangmuRunwayWidget
 import java.util.UUID
@@ -272,7 +273,7 @@ class IngestionRepository(private val context: Context) {
         val now = IdrAndWib.nowIsoUtc()
         val cycle = db.getActiveCycle()
 
-        if (signal.kind != TransactionKind.EXPENSE || cycle == null) {
+        if (cycle == null) {
             db.insertSignalLog(
                 HandlerSignalLog(
                     id = UUID.randomUUID().toString(),
@@ -281,12 +282,7 @@ class IngestionRepository(private val context: Context) {
                     outcome = signal.kind.value,
                     amount = signal.amount,
                     merchant = signal.merchant,
-                    reason = when {
-                        cycle == null -> "Belum ada siklus aktif"
-                        signal.kind == TransactionKind.TRANSFER ->
-                            "Transfer/pindah kantong dicatat di balik layar (tidak dihitung sebagai pengeluaran)"
-                        else -> "Uang masuk dicatat di balik layar (tidak memengaruhi dana siklus)"
-                    },
+                    reason = "Belum ada siklus aktif",
                     rawSummary = signal.rawSummary,
                     rawPayload = signal.rawPayload,
                     linkedEntryId = null,
@@ -351,7 +347,7 @@ class IngestionRepository(private val context: Context) {
                     id = UUID.randomUUID().toString(),
                     handlerId = signal.handlerId,
                     channel = signal.channel,
-                    outcome = "expense",
+                    outcome = signal.kind.value,
                     amount = signal.amount,
                     merchant = signal.merchant,
                     reason = "Digabungkan ke entri yang ada (${match.reason})",
@@ -381,7 +377,7 @@ class IngestionRepository(private val context: Context) {
             archetypeId = signal.archetypeId.takeIf { it.isNotBlank() },
             claims = signal.claims
         )
-        val baseEntry = SpendingEntry(
+        val baseEntry = UangmuEntry(
             id = entryId,
             cycleId = cycle.id,
             handlerId = signal.handlerId,
@@ -396,17 +392,20 @@ class IngestionRepository(private val context: Context) {
             userEdited = false,
             note = null,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            sourcePocket = signal.sourcePocket,
+            destinationPocket = signal.destinationPocket,
+            incomeDisposition = IncomeDisposition.UNASSIGNED
         )
         val projectedEntry = EntryProjector.project(baseEntry, listOf(evidence))
-        db.insertSpendingEntry(projectedEntry)
+        db.insertEntry(projectedEntry)
         db.insertEvidence(evidence)
         db.insertSignalLog(
             HandlerSignalLog(
                 id = UUID.randomUUID().toString(),
                 handlerId = signal.handlerId,
                 channel = signal.channel,
-                outcome = "expense",
+                outcome = signal.kind.value,
                 amount = signal.amount,
                 merchant = signal.merchant,
                 reason = null,
@@ -417,20 +416,50 @@ class IngestionRepository(private val context: Context) {
                 createdAt = now
             )
         )
-        maybePostRealityCheck(cycle.id, signal)
+        if (projectedEntry.kind == TransactionKind.EXPENSE) {
+            maybePostRealityCheck(cycle.id, signal)
+        }
     }
 
-    fun recordManualSpend(amount: Long, merchant: String, note: String?) {
+    fun recordManualEntry(
+        kind: TransactionKind,
+        amount: Long,
+        merchant: String,
+        note: String?,
+        incomeDisposition: IncomeDisposition = IncomeDisposition.CYCLE_TOPUP
+    ) {
         val cycle = db.getActiveCycle() ?: return
         val now = IdrAndWib.nowIsoUtc()
         val entryId = UUID.randomUUID().toString()
-        val cleanMerchant = merchant.trim().ifBlank { "Pengeluaran Tunai" }
+        val (direction, defaultLabel, archetypeId, effectiveDisposition) = when (kind) {
+            TransactionKind.EXPENSE -> ManualEntrySpec(
+                TransactionDirection.OUT,
+                "Pengeluaran Tunai",
+                "manual.spend",
+                IncomeDisposition.UNASSIGNED
+            )
+            TransactionKind.INCOME -> ManualEntrySpec(
+                TransactionDirection.IN,
+                "Uang Masuk Manual",
+                "manual.income",
+                incomeDisposition
+            )
+            TransactionKind.TRANSFER -> ManualEntrySpec(
+                TransactionDirection.OUT,
+                "Transfer / Pindah Saldo",
+                "manual.transfer",
+                IncomeDisposition.UNASSIGNED
+            )
+        }
+        val cleanMerchant = merchant.trim().ifBlank { defaultLabel }
         val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
         val claims = EvidenceClaims(
             amount = FieldClaim(amount, FieldPriority.USER_EXPLICIT),
             occurredAt = FieldClaim(now, FieldPriority.NOTIF_TIMESTAMP),
             what = FieldClaim(cleanMerchant, FieldPriority.USER_EXPLICIT),
-            note = cleanNote?.let { FieldClaim(it, FieldPriority.USER_EXPLICIT) }
+            note = cleanNote?.let { FieldClaim(it, FieldPriority.USER_EXPLICIT) },
+            kind = FieldClaim(kind.value, FieldPriority.USER_EXPLICIT),
+            direction = FieldClaim(direction.value, FieldPriority.USER_EXPLICIT)
         )
         val evidence = EntryEvidence(
             id = UUID.randomUUID().toString(),
@@ -442,17 +471,17 @@ class IngestionRepository(private val context: Context) {
             merchant = cleanMerchant,
             occurredAt = now,
             rawSummary = "Input manual · ${IdrAndWib.formatIdr(amount)}",
-            rawPayload = """{"source":"manual","amount":$amount,"merchant":"$cleanMerchant"}""",
+            rawPayload = """{"source":"manual","kind":"${kind.value}","amount":$amount,"merchant":"$cleanMerchant"}""",
             createdAt = now,
-            archetypeId = "manual.spend",
+            archetypeId = archetypeId,
             claims = claims
         )
-        val entry = SpendingEntry(
+        val entry = UangmuEntry(
             id = entryId,
             cycleId = cycle.id,
             handlerId = "manual",
-            direction = TransactionDirection.OUT,
-            kind = TransactionKind.EXPENSE,
+            direction = direction,
+            kind = kind,
             status = EntryStatus.ACTIVE,
             amount = amount,
             merchant = cleanMerchant,
@@ -463,12 +492,20 @@ class IngestionRepository(private val context: Context) {
             note = cleanNote,
             createdAt = now,
             updatedAt = now,
-            whatPriority = FieldPriority.USER_EXPLICIT
+            whatPriority = FieldPriority.USER_EXPLICIT,
+            incomeDisposition = effectiveDisposition
         )
-        db.insertSpendingEntry(entry)
+        db.insertEntry(entry)
         db.insertEvidence(evidence)
         UangmuRunwayWidget.refreshAll(context)
     }
+
+    private data class ManualEntrySpec(
+        val direction: TransactionDirection,
+        val defaultLabel: String,
+        val archetypeId: String,
+        val incomeDisposition: IncomeDisposition
+    )
 
     fun fortifyEntry(entryId: String, amount: Long, merchant: String, note: String?) {
         db.fortifyEntryManual(entryId, amount, merchant, note)

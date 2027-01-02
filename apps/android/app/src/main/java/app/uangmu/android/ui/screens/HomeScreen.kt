@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,9 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -30,11 +35,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,29 +58,47 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.uangmu.android.domain.EntryStatus
 import app.uangmu.android.domain.IdrAndWib
+import app.uangmu.android.domain.IncomeDisposition
+import app.uangmu.android.domain.ReceivableMatch
+import app.uangmu.android.domain.ReceivableMatcher
+import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.RunwayHealthState
 import app.uangmu.android.domain.RunwaySnapshot
-import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionKind
+import app.uangmu.android.domain.UangmuEntry
 import app.uangmu.android.ui.theme.UangmuColors
 import app.uangmu.android.ui.theme.getHealthAccent
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class HomeLedgerFilter {
+    EXPENSE_AND_INCOME,
+    EXPENSE_ONLY,
+    INCOME_ONLY,
+    TRANSFER_ONLY
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     snapshot: RunwaySnapshot,
-    entries: List<SpendingEntry>,
+    entries: List<UangmuEntry>,
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenManualSpend: () -> Unit,
-    onSelectEntry: (SpendingEntry) -> Unit,
+    onSelectEntry: (UangmuEntry) -> Unit,
     onSelectDateHeader: (dateKey: String) -> Unit,
     onStartNewCycle: () -> Unit,
+    activeReceivables: List<ReceivableRecord> = emptyList(),
     activeReceivablesTotal: Long = 0L,
     activeReceivablesCount: Int = 0,
-    onOpenReceivables: () -> Unit = {}
+    onOpenReceivables: () -> Unit = {},
+    onMarkIncomeTopUp: (entryId: String) -> Unit = {},
+    onReclassifyEntryKind: (entryId: String, kind: TransactionKind) -> Unit = { _, _ -> },
+    onLinkIncomeEntryToReceivable: (incomeEntryId: String, receivableId: String, amount: Long) -> Unit = { _, _, _ -> }
 ) {
+    var ledgerFilter by remember { mutableStateOf(HomeLedgerFilter.EXPENSE_AND_INCOME) }
+    var pendingLink by remember { mutableStateOf<Pair<UangmuEntry, List<ReceivableMatch>>?>(null) }
+
     val accent = getHealthAccent(snapshot.health)
     val statusLabel = if (
         snapshot.health == RunwayHealthState.SMOOTHING &&
@@ -82,8 +110,19 @@ fun HomeScreen(
         accent.label
     }
 
-    val expenseEntries = entries.filter { it.kind == TransactionKind.EXPENSE }
-    val grouped = expenseEntries
+    val pendingIncomes = remember(entries) { entries.filter { it.isPendingIncome } }
+    val transferCount = remember(entries) { entries.count { it.kind == TransactionKind.TRANSFER } }
+    val filteredEntries = remember(entries, ledgerFilter) {
+        when (ledgerFilter) {
+            HomeLedgerFilter.EXPENSE_AND_INCOME -> entries.filter {
+                it.kind == TransactionKind.EXPENSE || it.kind == TransactionKind.INCOME
+            }
+            HomeLedgerFilter.EXPENSE_ONLY -> entries.filter { it.kind == TransactionKind.EXPENSE }
+            HomeLedgerFilter.INCOME_ONLY -> entries.filter { it.kind == TransactionKind.INCOME }
+            HomeLedgerFilter.TRANSFER_ONLY -> entries.filter { it.kind == TransactionKind.TRANSFER }
+        }
+    }
+    val grouped = filteredEntries
         .groupBy { it.occurredDateKey }
         .toSortedMap(compareByDescending { it })
 
@@ -456,13 +495,118 @@ fun HomeScreen(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = "PENGELUARAN",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp,
-                        color = UangmuColors.InkSubtle
-                    )
+                    if (pendingIncomes.isNotEmpty()) {
+                        Text(
+                            text = "UANG MASUK PERLU DITANDAI (${pendingIncomes.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.7.sp,
+                            color = UangmuColors.InkSubtle
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        pendingIncomes.forEach { inc ->
+                            val candidates = ReceivableMatcher.findCandidates(inc.amount, activeReceivables)
+                            OutlinedCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectEntry(inc) },
+                                border = BorderStroke(1.dp, UangmuColors.BorderStrong),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = inc.merchant,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = UangmuColors.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "+${IdrAndWib.formatIdr(inc.amount)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = UangmuColors.Healthy
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (candidates.isNotEmpty()) {
+                                            val top = candidates.first()
+                                            val hintLabel = if (candidates.size == 1) {
+                                                val div = top.divisorHint?.let { " (1/$it)" } ?: ""
+                                                "Pelunasan ${top.receivable.counterparty}$div?"
+                                            } else {
+                                                "Pelunasan (${candidates.size})?"
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (candidates.size == 1) {
+                                                        onLinkIncomeEntryToReceivable(inc.id, top.receivable.id, inc.amount)
+                                                    } else {
+                                                        pendingLink = inc to candidates
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(hintLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onMarkIncomeTopUp(inc.id) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Tambah dana", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        TextButton(
+                                            onClick = { onReclassifyEntryKind(inc.id, TransactionKind.TRANSFER) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Transfer", fontSize = 12.sp, color = UangmuColors.InkMuted)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val chips = listOf(
+                            HomeLedgerFilter.EXPENSE_AND_INCOME to "Keluar & Masuk",
+                            HomeLedgerFilter.EXPENSE_ONLY to "Keluar",
+                            HomeLedgerFilter.INCOME_ONLY to "Masuk",
+                            HomeLedgerFilter.TRANSFER_ONLY to (if (transferCount > 0) "Transfer ($transferCount)" else "Transfer")
+                        )
+                        chips.forEach { (filter, label) ->
+                            FilterChip(
+                                selected = ledgerFilter == filter,
+                                onClick = { ledgerFilter = filter },
+                                label = { Text(label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = UangmuColors.Ink,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
                 }
 
                 if (grouped.isEmpty()) {
@@ -474,7 +618,12 @@ fun HomeScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Belum ada pengeluaran tercatat",
+                                text = when (ledgerFilter) {
+                                    HomeLedgerFilter.EXPENSE_AND_INCOME -> "Belum ada transaksi keluar atau masuk"
+                                    HomeLedgerFilter.EXPENSE_ONLY -> "Belum ada pengeluaran tercatat"
+                                    HomeLedgerFilter.INCOME_ONLY -> "Belum ada uang masuk tercatat"
+                                    HomeLedgerFilter.TRANSFER_ONLY -> "Belum ada transfer tercatat"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = UangmuColors.Ink
@@ -509,7 +658,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = UangmuColors.InkMuted
                                 )
-                                if (daySummary != null) {
+                                if (daySummary != null && ledgerFilter != HomeLedgerFilter.TRANSFER_ONLY) {
                                     val (deltaText, deltaColor) = when {
                                         daySummary.dailyPaceDelta > 0L ->
                                             "${IdrAndWib.formatIdr(daySummary.dailyPaceDelta, signed = true)}/hari" to UangmuColors.Healthy
@@ -535,6 +684,43 @@ fun HomeScreen(
                         items(dayEntries, key = { it.id }) { item ->
                             val isDisputed = item.status == EntryStatus.DISPUTED
                             val impact = snapshot.entryImpacts[item.id]
+                            val amountText = when (item.kind) {
+                                TransactionKind.INCOME -> "+${IdrAndWib.formatIdr(item.amount)}"
+                                TransactionKind.EXPENSE, TransactionKind.TRANSFER -> IdrAndWib.formatIdr(item.amount)
+                            }
+                            val amountColor = when {
+                                isDisputed -> UangmuColors.InkSubtle
+                                item.kind == TransactionKind.INCOME -> UangmuColors.Healthy
+                                item.kind == TransactionKind.TRANSFER -> UangmuColors.Payday
+                                else -> UangmuColors.Ink
+                            }
+                            val subtitleText = buildString {
+                                append(IdrAndWib.formatWibTime(item.occurredAt))
+                                append(" WIB")
+                                if (isDisputed) {
+                                    append(" · Diabaikan")
+                                } else when (item.kind) {
+                                    TransactionKind.EXPENSE -> {
+                                        if (item.needsContext) append(" · tambah keterangan?")
+                                        if (item.lentActive > 0L) append(" · Talangan ${IdrAndWib.formatIdr(item.lentActive)}")
+                                    }
+                                    TransactionKind.INCOME -> {
+                                        when (item.incomeDisposition) {
+                                            IncomeDisposition.CYCLE_TOPUP -> append(" · Tambah dana")
+                                            IncomeDisposition.RECEIVABLE_REPAYMENT -> append(" · Pelunasan")
+                                            IncomeDisposition.UNASSIGNED -> append(" · Perlu ditandai")
+                                        }
+                                    }
+                                    TransactionKind.TRANSFER -> {
+                                        append(" · Transfer")
+                                        val src = item.sourcePocket
+                                        val dst = item.destinationPocket
+                                        if (!src.isNullOrBlank() && !dst.isNullOrBlank()) {
+                                            append(" · $src → $dst")
+                                        }
+                                    }
+                                }
+                            }
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
@@ -554,10 +740,7 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${IdrAndWib.formatWibTime(item.occurredAt)} WIB" +
-                                                (if (isDisputed) " · Diabaikan" else "") +
-                                                (if (!isDisputed && item.needsContext) " · tambah keterangan?" else "") +
-                                                (if (!isDisputed && item.lentActive > 0L) " · Talangan ${IdrAndWib.formatIdr(item.lentActive)}" else ""),
+                                            text = subtitleText,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = UangmuColors.InkSubtle
                                         )
@@ -565,13 +748,13 @@ fun HomeScreen(
                                     Spacer(Modifier.width(12.dp))
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            text = IdrAndWib.formatIdr(item.amount),
+                                            text = amountText,
                                             style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isDisputed) UangmuColors.InkSubtle else UangmuColors.Ink,
+                                            color = amountColor,
                                             textDecoration = if (isDisputed) TextDecoration.LineThrough else TextDecoration.None
                                         )
-                                        if (!isDisputed && impact != null && impact.overspendPortion > 0L) {
+                                        if (item.kind == TransactionKind.EXPENSE && !isDisputed && impact != null && impact.overspendPortion > 0L) {
                                             when {
                                                 impact.dailyAllowanceHit > 0L -> Text(
                                                     text = "-${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari",
@@ -602,5 +785,33 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    val linkPair = pendingLink
+    if (linkPair != null) {
+        val (incomeEntry, matches) = linkPair
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            title = { Text("Tautkan pelunasan talangan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    matches.forEach { m ->
+                        val div = m.divisorHint?.let { " · 1/$it" } ?: ""
+                        OutlinedButton(
+                            onClick = {
+                                onLinkIncomeEntryToReceivable(incomeEntry.id, m.receivable.id, incomeEntry.amount)
+                                pendingLink = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("${m.receivable.counterparty} (${IdrAndWib.formatIdr(m.receivable.remainingAmount)}$div)")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingLink = null }) { Text("Batal") }
+            }
+        )
     }
 }

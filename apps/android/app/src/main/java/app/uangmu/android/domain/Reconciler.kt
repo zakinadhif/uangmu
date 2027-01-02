@@ -10,6 +10,7 @@ object Reconciler {
         "dari", "from", "the", "and", "dan", "di"
     )
 
+    private const val COMPLEMENTARY_TRANSFER_WINDOW_MS = 60L * 1000L
     private const val MODE_B_WINDOW_MS = 10L * 60L * 1000L
     private const val MODE_C_TOLERANCE_WINDOW_MS = 30L * 60L * 1000L
     private const val MODE_D_WINDOW_MS = 2L * 60L * 60L * 1000L
@@ -74,39 +75,76 @@ object Reconciler {
         return abs(a - b)
     }
 
-    private fun hasDuplicateHandlerChannel(entry: SpendingEntry, handlerId: String, channel: EvidenceChannel): Boolean =
+    private fun hasDuplicateHandlerChannel(entry: UangmuEntry, handlerId: String, channel: EvidenceChannel): Boolean =
         entry.evidences.any { it.handlerId == handlerId && it.channel == channel }
 
-    data class MatchResult(val entry: SpendingEntry, val reason: String)
+    private fun kindsCompatibleForModeA(
+        direction: TransactionDirection,
+        entryKind: TransactionKind,
+        signalKind: TransactionKind
+    ): Boolean {
+        if (entryKind == signalKind) return true
+        return when (direction) {
+            TransactionDirection.OUT ->
+                (entryKind == TransactionKind.EXPENSE && signalKind == TransactionKind.TRANSFER) ||
+                    (entryKind == TransactionKind.TRANSFER && signalKind == TransactionKind.EXPENSE)
+            TransactionDirection.IN ->
+                (entryKind == TransactionKind.INCOME && signalKind == TransactionKind.TRANSFER) ||
+                    (entryKind == TransactionKind.TRANSFER && signalKind == TransactionKind.INCOME)
+        }
+    }
+
+    data class MatchResult(val entry: UangmuEntry, val reason: String)
 
     /**
-     * 4-mode reconciliation engine:
-     * - Mode A: Same-handler multi-channel (exact amount, externalTxId / merchantPan / merchant similarity)
-     * - Mode B: Linked-rail cross-handler pair (e.g., Bank Jago "via GoPay" + GoPay notification)
-     * - Mode C: Enrichment-only receipt attachment (e.g., Gojek/GoFood email receipt)
+     * Cashflow reconciliation engine:
+     * - Complementary transfer burst: distinct archetypes from same handler/channel within 60s
+     * - Mode A: Same-handler multi-channel (exact amount, externalTxId / merchantPan / sourcePocket / merchant similarity)
+     * - Mode B: Linked-rail cross-handler pair (OUT expense pairs & opposite-direction TRANSFER leg pairs)
+     * - Mode C: Enrichment-only receipt attachment (OUT expense only)
      * - Mode D: Manual-first + bank-later binding (unambiguous single candidate only)
      */
     fun findMatchingEntry(
         cycleId: String,
         signal: ParsedSignal,
-        existingEntries: List<SpendingEntry>,
+        existingEntries: List<UangmuEntry>,
         incomingRole: HandlerRole = HandlerRole.PRIMARY_ACCOUNT,
         incomingPartnerAliases: Set<String> = emptySet()
     ): MatchResult? {
+        val signalDateKey = IdrAndWib.getWibDateKey(signal.occurredAt)
+
+        // Complementary same-handler transfer burst (e.g., GoPay topup_id + incoming_id 155ms apart)
+        if (signal.kind == TransactionKind.TRANSFER && signal.archetypeId.isNotBlank()) {
+            val burstCandidate = existingEntries
+                .filter { entry ->
+                    entry.cycleId == cycleId &&
+                        entry.kind == TransactionKind.TRANSFER &&
+                        entry.direction == signal.direction &&
+                        entry.amount == signal.amount &&
+                        entry.handlerId == signal.handlerId &&
+                        entry.evidences.any { it.handlerId == signal.handlerId && it.channel == signal.channel } &&
+                        entry.evidences.none { it.archetypeId == signal.archetypeId } &&
+                        (absTimeDeltaMs(entry.occurredAt, signal.occurredAt)?.let { it <= COMPLEMENTARY_TRANSFER_WINDOW_MS } ?: false)
+                }
+                .minByOrNull { absTimeDeltaMs(it.occurredAt, signal.occurredAt) ?: Long.MAX_VALUE }
+            if (burstCandidate != null) {
+                return MatchResult(burstCandidate, "complementary_transfer_pair")
+            }
+        }
+
         val basePool = existingEntries
             .filter { entry ->
                 entry.cycleId == cycleId &&
-                    entry.direction == signal.direction &&
-                    entry.kind == signal.kind &&
                     !hasDuplicateHandlerChannel(entry, signal.handlerId, signal.channel)
             }
             .sortedBy { it.createdAt }
 
-        val signalDateKey = IdrAndWib.getWibDateKey(signal.occurredAt)
+        val sameDirPool = basePool.filter { it.direction == signal.direction }
 
         // Mode A: Same-handler multi-channel (non-timing, exact amount)
-        val modeACandidates = basePool.filter { entry ->
+        val modeACandidates = sameDirPool.filter { entry ->
             entry.amount == signal.amount &&
+                kindsCompatibleForModeA(signal.direction, entry.kind, signal.kind) &&
                 (entry.handlerId == signal.handlerId || entry.evidences.any { it.handlerId == signal.handlerId })
         }
         val incomingRef = signal.externalTxId?.trim()?.lowercase().orEmpty()
@@ -128,6 +166,17 @@ object Reconciler {
                 }
             }
         }
+        val incomingSourcePocket = signal.sourcePocket?.trim()?.lowercase().orEmpty()
+        if (signal.kind == TransactionKind.TRANSFER && incomingSourcePocket.isNotEmpty()) {
+            for (candidate in modeACandidates) {
+                if (candidate.kind == TransactionKind.TRANSFER &&
+                    (candidate.sourcePocket?.trim()?.lowercase() == incomingSourcePocket ||
+                        candidate.evidences.any { it.claims.sourcePocket?.value?.trim()?.lowercase() == incomingSourcePocket })
+                ) {
+                    return MatchResult(candidate, "source_pocket")
+                }
+            }
+        }
         for (candidate in modeACandidates) {
             if (merchantsMatch(signal.merchant, candidate.merchant) ||
                 candidate.evidences.any { merchantsMatch(signal.merchant, it.merchant) }
@@ -136,15 +185,21 @@ object Reconciler {
             }
         }
 
-        // Mode B: Linked-rail cross-handler pair (PRIMARY_ACCOUNT, OUT, exact amount)
-        if (incomingRole == HandlerRole.PRIMARY_ACCOUNT && signal.direction == TransactionDirection.OUT) {
+        // Mode B: Linked-rail cross-handler pair (PRIMARY_ACCOUNT)
+        if (incomingRole == HandlerRole.PRIMARY_ACCOUNT &&
+            signal.direction == TransactionDirection.OUT &&
+            signal.kind == TransactionKind.EXPENSE
+        ) {
             val incomingRail = signal.claims.paymentRail?.value
-            val modeBCandidates = basePool.filter { entry ->
+            val modeBCandidates = sameDirPool.filter { entry ->
                 val entryHandlerIds = buildSet {
                     add(entry.handlerId)
                     entry.evidences.forEach { add(it.handlerId) }
                 }
-                if (signal.handlerId in entryHandlerIds || entry.amount != signal.amount) return@filter false
+                if (entry.kind != TransactionKind.EXPENSE ||
+                    signal.handlerId in entryHandlerIds ||
+                    entry.amount != signal.amount
+                ) return@filter false
                 val entryRailMatchesIncoming =
                     aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
                         (entry.needsContext && aliasMatches(entry.merchant, incomingPartnerAliases)) ||
@@ -182,9 +237,64 @@ object Reconciler {
             }
         }
 
-        // Mode C: Enrichment-only receipt attachment (OUT, ±1 WIB day, platform alias match)
-        if (incomingRole == HandlerRole.ENRICHMENT_ONLY && signal.direction == TransactionDirection.OUT) {
-            val modeCPool = basePool.filter { entry ->
+        // Mode B (Transfer legs): Cross-account opposite-direction TRANSFER pair (e.g., Jago OUT + GoPay IN)
+        if (incomingRole == HandlerRole.PRIMARY_ACCOUNT && signal.kind == TransactionKind.TRANSFER) {
+            val incomingRail = signal.claims.paymentRail?.value
+            val transferLegCandidates = basePool.filter { entry ->
+                val entryHandlerIds = buildSet {
+                    add(entry.handlerId)
+                    entry.evidences.forEach { add(it.handlerId) }
+                }
+                if (entry.kind != TransactionKind.TRANSFER ||
+                    entry.direction == signal.direction ||
+                    signal.handlerId in entryHandlerIds ||
+                    entry.amount != signal.amount
+                ) return@filter false
+
+                val entryMatchesIncoming =
+                    aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
+                        aliasMatches(entry.merchant, incomingPartnerAliases) ||
+                        aliasMatches(entry.sourcePocket, incomingPartnerAliases) ||
+                        aliasMatches(entry.destinationPocket, incomingPartnerAliases) ||
+                        entry.evidences.any { aliasMatches(it.claims.paymentRail?.value, incomingPartnerAliases) }
+
+                val entryPartnerAliases = buildSet {
+                    for (hid in entryHandlerIds) {
+                        add(hid)
+                        add(hid.replace('-', ' '))
+                        HandlerRegistry.findById(hid)?.partnerRailAliases?.let(::addAll)
+                    }
+                }
+                val incomingMatchesEntry =
+                    aliasMatches(incomingRail, entryPartnerAliases) ||
+                        aliasMatches(signal.merchant, entryPartnerAliases) ||
+                        aliasMatches(signal.sourcePocket, entryPartnerAliases) ||
+                        aliasMatches(signal.destinationPocket, entryPartnerAliases)
+
+                if (!entryMatchesIncoming && !incomingMatchesEntry) return@filter false
+
+                val hasEmail = signal.channel == EvidenceChannel.EMAIL ||
+                    entry.evidences.any { it.channel == EvidenceChannel.EMAIL }
+                if (hasEmail) {
+                    entry.occurredDateKey == signalDateKey
+                } else {
+                    val delta = absTimeDeltaMs(entry.occurredAt, signal.occurredAt)
+                    delta != null && delta <= MODE_B_WINDOW_MS
+                }
+            }
+            if (transferLegCandidates.isNotEmpty()) {
+                val closest = transferLegCandidates.minByOrNull { absTimeDeltaMs(it.occurredAt, signal.occurredAt) ?: Long.MAX_VALUE }
+                if (closest != null) return MatchResult(closest, "linked_transfer_pair")
+            }
+        }
+
+        // Mode C: Enrichment-only receipt attachment (OUT expense, ±1 WIB day, platform alias match)
+        if (incomingRole == HandlerRole.ENRICHMENT_ONLY &&
+            signal.direction == TransactionDirection.OUT &&
+            signal.kind == TransactionKind.EXPENSE
+        ) {
+            val modeCPool = sameDirPool.filter { entry ->
+                if (entry.kind != TransactionKind.EXPENSE) return@filter false
                 val dayDiff = abs(IdrAndWib.diffWibDays(entry.occurredDateKey, signalDateKey))
                 if (dayDiff > 1) return@filter false
                 aliasMatches(entry.paymentRail, incomingPartnerAliases) ||
@@ -212,8 +322,9 @@ object Reconciler {
 
         // Mode D: Manual-first + bank-later (unambiguous single candidate only)
         if (incomingRole == HandlerRole.PRIMARY_ACCOUNT) {
-            val manualOnlyHits = basePool.filter { entry ->
-                entry.amount == signal.amount &&
+            val manualOnlyHits = sameDirPool.filter { entry ->
+                entry.kind == signal.kind &&
+                    entry.amount == signal.amount &&
                     entry.status == EntryStatus.ACTIVE &&
                     entry.evidences.isNotEmpty() &&
                     entry.evidences.all { it.channel == EvidenceChannel.MANUAL } &&

@@ -53,7 +53,9 @@ object GoPayHandler : SpendHandler {
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
                     what = FieldClaim(merchant, SpendHandlerSupport.merchantPriority(merchant, FieldPriority.NOTIF_FACT)),
-                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                    kind = FieldClaim(kind.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.OUT.value, FieldPriority.NOTIF_FACT)
                 )
             )
         },
@@ -90,7 +92,9 @@ object GoPayHandler : SpendHandler {
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
                     what = FieldClaim(merchant, FieldPriority.NOTIF_FACT),
-                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                    kind = FieldClaim(TransactionKind.TRANSFER.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.IN.value, FieldPriority.NOTIF_FACT)
                 )
             )
         },
@@ -98,7 +102,7 @@ object GoPayHandler : SpendHandler {
             id = "gopay.notif.incoming_id",
             outcome = "income",
             title = "Uang masuk GoPay (ID)",
-            description = "Notifikasi penerimaan dana atau transfer masuk ke GoPay dalam bahasa Indonesia.",
+            description = "Notifikasi penerimaan dana atau transfer masuk ke GoPay dalam bahasa Indonesia. Kredit dari kantong/e-wallet (mis. Tabungan by Jago) diklasifikasikan sebagai TRANSFER.",
             templates = listOf("Anda telah menerima {source} sebanyak {amount}."),
             templateExample = "Anda telah menerima Tabungan by Jago sebanyak Rp92.000.",
             fieldPriorities = listOf(
@@ -111,22 +115,30 @@ object GoPayHandler : SpendHandler {
             val source = SpendHandlerSupport.cleanMerchant(slots["source"].orEmpty())
             val matchAmount = ctx.slotAmount(slots)
             if (source.isBlank()) return@NotificationArchetype null
+            val isPocketOrWallet = SpendHandlerSupport.isEwalletOrPocket(source)
+            val kind = if (isPocketOrWallet) TransactionKind.TRANSFER else TransactionKind.INCOME
+            val whatPriority = if (isPocketOrWallet) FieldPriority.RAIL_FALLBACK else FieldPriority.NOTIF_FACT
+            val destinationPocket = if (isPocketOrWallet) source else null
             ParsedSignal(
                 handlerId = id,
                 channel = EvidenceChannel.ANDROID_NOTIFICATION,
                 amount = matchAmount,
                 direction = TransactionDirection.IN,
-                kind = TransactionKind.INCOME,
+                kind = kind,
                 merchant = source,
                 occurredAt = ctx.notif.postedAt,
+                destinationPocket = destinationPocket,
                 rawSummary = ctx.rawSummary,
                 rawPayload = ctx.rawPayload,
                 archetypeId = "gopay.notif.incoming_id",
                 claims = EvidenceClaims(
                     amount = FieldClaim(matchAmount, FieldPriority.BANK_NOTIF_AMOUNT),
                     occurredAt = FieldClaim(ctx.notif.postedAt, FieldPriority.NOTIF_TIMESTAMP),
-                    what = FieldClaim(source, FieldPriority.NOTIF_FACT),
-                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT)
+                    what = FieldClaim(source, whatPriority),
+                    paymentRail = FieldClaim("GoPay", FieldPriority.NOTIF_FACT),
+                    destinationPocket = destinationPocket?.let { FieldClaim(it, FieldPriority.NOTIF_FACT) },
+                    kind = FieldClaim(kind.value, FieldPriority.NOTIF_FACT),
+                    direction = FieldClaim(TransactionDirection.IN.value, FieldPriority.NOTIF_FACT)
                 )
             )
         }
