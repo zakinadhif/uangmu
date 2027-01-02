@@ -2739,5 +2739,19 @@ class DomainTests {
             )
         )
         assertTrue(Reconciler.findNearDuplicatePairs(listOf(dupA, dupB), exclusions = dupEx).isEmpty())
+
+        // Same-handler duplicates detected within 10 min, ignored beyond 10 min
+        val sameClose = dupA.copy(
+            id = "sc",
+            occurredAt = "2026-10-09T06:05:00.000Z",
+            evidences = listOf(mondayNotif.copy(id = "ev-sc", entryId = "sc", amount = 30_000L, occurredAt = "2026-10-09T06:05:00.000Z"))
+        )
+        val sameFar = dupA.copy(
+            id = "sf",
+            occurredAt = "2026-10-09T06:20:00.000Z",
+            evidences = listOf(mondayNotif.copy(id = "ev-sf", entryId = "sf", amount = 30_000L, occurredAt = "2026-10-09T06:20:00.000Z"))
+        )
+        assertEquals(1, Reconciler.findNearDuplicatePairs(listOf(dupA, sameClose)).size)
+        assertTrue(Reconciler.findNearDuplicatePairs(listOf(dupA, sameFar)).isEmpty())
     }
 }

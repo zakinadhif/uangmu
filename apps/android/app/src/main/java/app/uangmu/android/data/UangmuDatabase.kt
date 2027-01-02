@@ -2293,7 +2293,7 @@ class UangmuDatabase private constructor(context: Context) :
         val now = IdrAndWib.nowIsoUtc()
         val id = UUID.randomUUID().toString()
         val cleanName = counterparty.trim().ifBlank {
-            if (origin == PayableOrigin.DITALANGIN) "Talangan / PayLater" else "Pinjaman"
+            if (origin == PayableOrigin.DITALANGIN) "Talangan" else "Pinjaman"
         }
         val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
         val cv = ContentValues().apply {

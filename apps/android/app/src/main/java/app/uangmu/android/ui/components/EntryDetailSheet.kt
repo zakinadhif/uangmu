@@ -79,6 +79,7 @@ private data class TalanganDraftRow(
 fun EntryDetailSheet(
     entry: UangmuEntry,
     impact: EntryOverspendImpact?,
+    isOpenRunwayMode: Boolean = false,
     receivables: List<ReceivableRecord> = emptyList(),
     activeReceivables: List<ReceivableRecord> = emptyList(),
     activePayables: List<PayableRecord> = emptyList(),
@@ -196,13 +197,17 @@ fun EntryDetailSheet(
                     if (isDisputed) append(" · Diabaikan")
                     else when (entry.kind) {
                         TransactionKind.EXPENSE -> {
-                            if (impact != null && impact.dailyAllowanceHit > 0L)
-                                append(" · Lewat batas -${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari")
-                            else if (impact != null && impact.futureAllowanceHit > 0L)
-                                append(" · Defisit -${IdrAndWib.formatIdr(impact.futureAllowanceHit)}")
-                            else if (impact != null && impact.absorbedBySavings > 0L)
-                                append(" · Diserap tabungan -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
-                            else append(" · Dalam jatah harian")
+                            when {
+                                isOpenRunwayMode && impact != null && impact.overspendPortion > 0L ->
+                                    append(" · Lewat target -${IdrAndWib.formatIdr(impact.overspendPortion)}")
+                                impact != null && impact.dailyAllowanceHit > 0L ->
+                                    append(" · Lewat batas -${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari")
+                                impact != null && impact.futureAllowanceHit > 0L ->
+                                    append(" · Defisit -${IdrAndWib.formatIdr(impact.futureAllowanceHit)}")
+                                impact != null && impact.absorbedBySavings > 0L ->
+                                    append(" · Diserap buffer -${IdrAndWib.formatIdr(impact.absorbedBySavings)}")
+                                else -> append(" · Dalam jatah harian")
+                            }
                             if (entry.debtRepaidTotal > 0L)
                                 append(" · Bayar utang ${IdrAndWib.formatIdr(entry.debtRepaidTotal)}")
                         }

@@ -87,6 +87,7 @@ private fun UangmuApp() {
     var manualSheetOpen by remember { mutableStateOf(false) }
     var receivablesSheetOpen by remember { mutableStateOf(false) }
     var reconcileSheetOpen by remember { mutableStateOf(false) }
+    var homeVisibleDays by remember { mutableStateOf(30) }
     var refreshing by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf(false) }
     var pairError by remember { mutableStateOf<String?>(null) }
@@ -294,8 +295,12 @@ private fun UangmuApp() {
             }
         )
     } else {
-        val summaryDatesNeeded = remember(selectedSummaryDateKey) {
-            setOfNotNull(selectedSummaryDateKey)
+        val summaryDatesNeeded = remember(entries, currentTodayKey, homeVisibleDays, selectedSummaryDateKey) {
+            val cutoffKey = IdrAndWib.addWibDays(currentTodayKey, -(homeVisibleDays - 1))
+            buildSet {
+                entries.forEach { if (it.occurredDateKey >= cutoffKey) add(it.occurredDateKey) }
+                selectedSummaryDateKey?.let(::add)
+            }
         }
         val snapshot = remember(ledgerConfig, paceHistory, entries, payables, checkpoints, currentTodayKey, summaryDatesNeeded) {
             RunwayEngine.computeRunwaySnapshot(
@@ -352,6 +357,8 @@ private fun UangmuApp() {
                     selectedSummaryDateKey = dateKey
                     summaryIsAutoPopup = false
                 },
+                visibleDays = homeVisibleDays,
+                onLoadMoreDays = { homeVisibleDays += 30 },
                 onSwitchToOpenRunwayMode = {
                     repo.db.appendPaceSetting(
                         effectiveDateKey = currentTodayKey,
@@ -527,9 +534,12 @@ private fun UangmuApp() {
                     )
                 ) latestAdjustmentEntry else null
             }
+            val entryIsOpenMode = snapshot.dailySummaries[selectedEntry.occurredDateKey]?.isOpenRunwayMode
+                ?: snapshot.isOpenRunwayMode
             EntryDetailSheet(
                 entry = selectedEntry,
                 impact = snapshot.entryImpacts[selectedEntry.id],
+                isOpenRunwayMode = entryIsOpenMode,
                 receivables = receivables.filter { it.entryId == selectedEntry.id },
                 activeReceivables = activeReceivables,
                 activePayables = activePayables,

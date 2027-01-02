@@ -541,8 +541,9 @@ object Reconciler {
 
     /**
      * Near-duplicate pairs for Balance Reconciliation Step 1 pre-triage:
-     * active entries from different handlers (or manual+bank) with same amount,
-     * compatible kind, |Δt| <= 2h, not excluded, and optionally occurred/created after [sinceIso].
+     * active entries with same amount, compatible kind, and not excluded.
+     * - Different handlers (or manual+bank): |Δt| <= 2h
+     * - Same handler: |Δt| <= 10 min
      */
     fun findNearDuplicatePairs(
         entries: List<UangmuEntry>,
@@ -559,7 +560,8 @@ object Reconciler {
             for (j in i + 1 until active.size) {
                 val b = active[j]
                 val bMs = IdrAndWib.parseIsoToEpochMs(b.occurredAt) ?: continue
-                if (bMs - aMs > MODE_B_SUGGEST_WINDOW_MS) break
+                val deltaMs = bMs - aMs
+                if (deltaMs > MODE_B_SUGGEST_WINDOW_MS) break
                 if (sinceMs != null && aMs < sinceMs && bMs < sinceMs) continue
                 if (a.amount != b.amount) continue
                 val compatibleKind = a.kind == b.kind ||
@@ -567,7 +569,7 @@ object Reconciler {
                 if (!compatibleKind) continue
                 val differentHandlers = a.handlerId != b.handlerId ||
                     (a.evidences.all { it.channel == EvidenceChannel.MANUAL } != b.evidences.all { it.channel == EvidenceChannel.MANUAL })
-                if (!differentHandlers) continue
+                if (!differentHandlers && deltaMs > MODE_B_WINDOW_MS) continue
                 if (isPairExcluded(a, b, exclusions)) continue
                 pairs.add(a to b)
             }

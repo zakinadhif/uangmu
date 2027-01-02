@@ -302,6 +302,12 @@ fun DailySummarySheet(
                             )
                             if (impact != null && impact.overspendPortion > 0L) {
                                 when {
+                                    summary.isOpenRunwayMode -> Text(
+                                        text = "Lewat ${IdrAndWib.formatIdr(impact.overspendPortion)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = UangmuColors.Smoothing
+                                    )
                                     impact.dailyAllowanceHit > 0L -> Text(
                                         text = "-${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari",
                                         style = MaterialTheme.typography.labelSmall,
@@ -315,7 +321,7 @@ fun DailySummarySheet(
                                         color = UangmuColors.EatingSavings
                                     )
                                     impact.absorbedBySavings > 0L -> Text(
-                                        text = "-${IdrAndWib.formatIdr(impact.absorbedBySavings)} tabungan",
+                                        text = "-${IdrAndWib.formatIdr(impact.absorbedBySavings)} buffer",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = UangmuColors.Smoothing

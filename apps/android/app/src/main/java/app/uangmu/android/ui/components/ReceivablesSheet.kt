@@ -337,8 +337,8 @@ fun ReceivablesSheet(
                         OutlinedTextField(
                             value = payableName,
                             onValueChange = { payableName = it },
-                            label = { Text("Nama pemberi / PayLater") },
-                            placeholder = { Text("mis. Budi, GoPay Later") },
+                            label = { Text("Nama pemberi") },
+                            placeholder = { Text("mis. Budi, Ibu, Toko") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -374,7 +374,7 @@ fun ReceivablesSheet(
                             FilterChip(
                                 selected = payableOrigin == PayableOrigin.DITALANGIN,
                                 onClick = { payableOrigin = PayableOrigin.DITALANGIN },
-                                label = { Text("Ditalangin / PayLater", fontSize = 12.sp) },
+                                label = { Text("Ditalangin", fontSize = 12.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = UangmuColors.Ink,
                                     selectedLabelColor = Color.White
@@ -421,7 +421,7 @@ fun ReceivablesSheet(
                                 enabled = parsedAmt != null && parsedAmt > 0L,
                                 onClick = {
                                     val amt = parsedAmt ?: return@Button
-                                    val fallback = if (payableOrigin == PayableOrigin.DITALANGIN) "Talangan / PayLater" else "Pinjaman"
+                                    val fallback = if (payableOrigin == PayableOrigin.DITALANGIN) "Talangan" else "Pinjaman"
                                     onAddPayable(
                                         payableName.trim().ifBlank { fallback },
                                         amt,

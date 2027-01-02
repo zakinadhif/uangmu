@@ -87,6 +87,8 @@ fun HomeScreen(
     onOpenManualSpend: () -> Unit,
     onSelectEntry: (UangmuEntry) -> Unit,
     onSelectDateHeader: (dateKey: String) -> Unit,
+    visibleDays: Int = 30,
+    onLoadMoreDays: () -> Unit = {},
     onSwitchToOpenRunwayMode: () -> Unit = {},
     activeReceivables: List<ReceivableRecord> = emptyList(),
     activeReceivablesTotal: Long = 0L,
@@ -101,7 +103,6 @@ fun HomeScreen(
 ) {
     var ledgerFilter by remember { mutableStateOf(HomeLedgerFilter.EXPENSE_AND_INCOME) }
     var pendingLink by remember { mutableStateOf<Pair<UangmuEntry, List<ReceivableMatch>>?>(null) }
-    var visibleDays by remember { mutableStateOf(30) }
     var dismissedTargetDate by remember { mutableStateOf<String?>(null) }
 
     val accent = getHealthAccent(snapshot.health)
@@ -713,18 +714,28 @@ fun HomeScreen(
                                     color = UangmuColors.InkMuted
                                 )
                                 if (daySummary != null && ledgerFilter != HomeLedgerFilter.TRANSFER_ONLY) {
-                                    val (deltaText, deltaColor) = when {
-                                        daySummary.dailyPaceDelta > 0L ->
-                                            "${IdrAndWib.formatIdr(daySummary.dailyPaceDelta, signed = true)}/hari" to UangmuColors.Healthy
-                                        daySummary.dailyPaceDelta < 0L ->
-                                            "${IdrAndWib.formatIdr(daySummary.dailyPaceDelta)}/hari" to UangmuColors.EatingSavings
-                                        daySummary.absorbedBySavings > 0L ->
-                                            "-${IdrAndWib.formatIdr(daySummary.absorbedBySavings)} tabungan" to UangmuColors.Smoothing
-                                        daySummary.daysAfterDay == 0 && daySummary.underspendRollover > 0L ->
-                                            "+${IdrAndWib.formatIdr(daySummary.underspendRollover)} sisa" to UangmuColors.Healthy
-                                        daySummary.daysAfterDay == 0 && daySummary.futureAllowanceHit > 0L ->
-                                            "-${IdrAndWib.formatIdr(daySummary.futureAllowanceHit)} defisit" to UangmuColors.EatingSavings
-                                        else -> "Pas target" to UangmuColors.InkSubtle
+                                    val (deltaText, deltaColor) = if (daySummary.isOpenRunwayMode) {
+                                        when {
+                                            daySummary.overspendTotal > 0L ->
+                                                "Lewat ${IdrAndWib.formatIdr(daySummary.overspendTotal)}" to UangmuColors.Smoothing
+                                            daySummary.underspendRollover > 0L ->
+                                                "+${IdrAndWib.formatIdr(daySummary.underspendRollover)} hemat" to UangmuColors.Healthy
+                                            else -> "Pas target" to UangmuColors.InkSubtle
+                                        }
+                                    } else {
+                                        when {
+                                            daySummary.dailyPaceDelta > 0L ->
+                                                "${IdrAndWib.formatIdr(daySummary.dailyPaceDelta, signed = true)}/hari" to UangmuColors.Healthy
+                                            daySummary.dailyPaceDelta < 0L ->
+                                                "${IdrAndWib.formatIdr(daySummary.dailyPaceDelta)}/hari" to UangmuColors.EatingSavings
+                                            daySummary.absorbedBySavings > 0L ->
+                                                "-${IdrAndWib.formatIdr(daySummary.absorbedBySavings)} buffer" to UangmuColors.Smoothing
+                                            daySummary.futureAllowanceHit > 0L ->
+                                                "-${IdrAndWib.formatIdr(daySummary.futureAllowanceHit)} defisit" to UangmuColors.EatingSavings
+                                            daySummary.underspendRollover > 0L ->
+                                                "+${IdrAndWib.formatIdr(daySummary.underspendRollover)} hemat" to UangmuColors.Healthy
+                                            else -> "Pas target" to UangmuColors.InkSubtle
+                                        }
                                     }
                                     Text(
                                         text = deltaText,
@@ -813,7 +824,15 @@ fun HomeScreen(
                                             textDecoration = if (isDisputed) TextDecoration.LineThrough else TextDecoration.None
                                         )
                                         if (item.kind == TransactionKind.EXPENSE && !isDisputed && impact != null && impact.overspendPortion > 0L) {
+                                            val isOpenMode = snapshot.dailySummaries[item.occurredDateKey]?.isOpenRunwayMode
+                                                ?: snapshot.isOpenRunwayMode
                                             when {
+                                                isOpenMode -> Text(
+                                                    text = "Lewat ${IdrAndWib.formatIdr(impact.overspendPortion)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = UangmuColors.Smoothing
+                                                )
                                                 impact.dailyAllowanceHit > 0L -> Text(
                                                     text = "-${IdrAndWib.formatIdr(impact.dailyAllowanceHit)}/hari",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -827,7 +846,7 @@ fun HomeScreen(
                                                     color = UangmuColors.EatingSavings
                                                 )
                                                 impact.absorbedBySavings > 0L -> Text(
-                                                    text = "-${IdrAndWib.formatIdr(impact.absorbedBySavings)} tabungan",
+                                                    text = "-${IdrAndWib.formatIdr(impact.absorbedBySavings)} buffer",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = UangmuColors.Smoothing
@@ -844,7 +863,7 @@ fun HomeScreen(
                         item(key = "load_older") {
                             Spacer(Modifier.height(12.dp))
                             OutlinedButton(
-                                onClick = { visibleDays += 30 },
+                                onClick = onLoadMoreDays,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Muat 30 hari lebih lama")
