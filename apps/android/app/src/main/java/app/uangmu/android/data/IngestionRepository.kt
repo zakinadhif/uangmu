@@ -606,13 +606,15 @@ class IngestionRepository(private val context: Context) {
         if (paceHistory.isEmpty()) return
         val entries = db.listAllEntriesWithEvidences()
         val payables = db.listAllPayables()
+        val payableSettlements = db.listAllPayableSettlements()
         val checkpoints = db.listBalanceCheckpoints()
         val snap = RunwayEngine.computeRunwaySnapshot(
             ledger = ledger,
             paceHistory = paceHistory,
             entries = entries,
             payables = payables,
-            checkpoints = checkpoints
+            checkpoints = checkpoints,
+            payableSettlements = payableSettlements
         )
 
         ensureNotificationChannel()

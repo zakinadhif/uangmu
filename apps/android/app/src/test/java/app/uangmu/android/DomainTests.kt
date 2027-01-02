@@ -32,6 +32,7 @@ import app.uangmu.android.domain.PaceSetting
 import app.uangmu.android.domain.ParsedSignal
 import app.uangmu.android.domain.PayableOrigin
 import app.uangmu.android.domain.PayableRecord
+import app.uangmu.android.domain.PayableSettlement
 import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID
 import app.uangmu.android.domain.RawEmailInput
@@ -1142,20 +1143,30 @@ class DomainTests {
         assertEquals("r-grp", matches[1].receivable.id)
         assertEquals(3, matches[1].divisorHint)
 
-        // RunwayEngine conservation: Rp 80.000 fronted -> 20k repaid -> 20k repaid -> 20k forgiven (stays out)
+        // RunwayEngine conservation: Rp 80.000 fronted (20k own meal + 60k lentActive) -> 40k repaid -> 20k forgiven
         val ledger = mkLedger(1_000_000L, "2026-10-01")
         val pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11"))
         val fronted = mkEntry("gf", 80_000L, "2026-10-01").copy(lentTotal = 60_000L, lentSettled = 0L, lentActive = 60_000L)
         val snap0 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(fronted), todayDateKey = "2026-10-01")
-        assertEquals(80_000L, snap0.totalSpent)
+        assertEquals(920_000L, snap0.trackedLiquidFunds)
+        assertEquals(920_000L, snap0.ownedLiquidFunds)
+        assertEquals(20_000L, snap0.totalSpent)
+        assertEquals(20_000L, snap0.spentToday)
+        assertEquals(60_000L, snap0.safeToSpendToday) // 60k lent absorbed by buffer, doesn't blow today's 80k allowance
+        assertEquals(140_000L, snap0.surplusBuffer)
+        assertEquals(920_000L, snap0.dailySummaries["2026-10-01"]!!.remainingFundsAfter)
 
         val repaidTwo = fronted.copy(lentSettled = 40_000L, lentActive = 20_000L)
         val snap2 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(repaidTwo), todayDateKey = "2026-10-01")
-        assertEquals(40_000L, snap2.totalSpent)
+        assertEquals(960_000L, snap2.trackedLiquidFunds)
+        assertEquals(960_000L, snap2.ownedLiquidFunds)
+        assertEquals(20_000L, snap2.totalSpent)
 
-        // Forgiving remaining 20k does NOT increase lentSettled, so spent stays 40k (20k meal + 20k Berbagi)
+        // Forgiving remaining 20k moves it from lentActive into personal consumption (20k meal + 20k forgiven = 40k)
         val forgivenLast = fronted.copy(lentSettled = 40_000L, lentActive = 0L)
         val snap3 = RunwayEngine.computeRunwaySnapshot(ledger, pace, listOf(forgivenLast), todayDateKey = "2026-10-01")
+        assertEquals(960_000L, snap3.trackedLiquidFunds)
+        assertEquals(960_000L, snap3.ownedLiquidFunds)
         assertEquals(40_000L, snap3.totalSpent)
     }
 
@@ -2485,22 +2496,29 @@ class DomainTests {
         val snapBeforeRepay = RunwayEngine.computeRunwaySnapshot(
             ledger, pace, emptyList(), todayDateKey = "2026-10-01", payables = listOf(ditalanginActive)
         )
-        assertEquals(30_000L, snapBeforeRepay.safeToSpendToday)
+        assertEquals(80_000L, snapBeforeRepay.safeToSpendToday)
+        assertEquals(1_000_000L, snapBeforeRepay.trackedLiquidFunds)
         assertEquals(950_000L, snapBeforeRepay.ownedLiquidFunds)
-        assertEquals(50_000L, snapBeforeRepay.totalSpent)
+        assertEquals(0L, snapBeforeRepay.totalSpent)
         assertEquals(50_000L, snapBeforeRepay.activeDebtTotal)
-        // Physical cash hasn't left yet -> C_expected = 950k + 50k = 1,000k!
+        // Physical cash hasn't left yet -> C_liquid = 1,000k, F_owned = 950k, C_expected = 1,000k
         assertEquals(1_000_000L, snapBeforeRepay.expectedPhysicalCash)
+        assertEquals(1_000_000L, snapBeforeRepay.dailySummaries["2026-10-01"]!!.remainingFundsAfter)
 
         val ditalanginSettled = ditalanginActive.copy(amountSettled = 50_000L, status = PayableStatus.SETTLED)
         val repayExpense = mkEntry("rep1", 50_000L, "2026-10-02").copy(debtRepaidTotal = 50_000L)
         val snapAfterRepay = RunwayEngine.computeRunwaySnapshot(
             ledger, pace, listOf(repayExpense), todayDateKey = "2026-10-02", payables = listOf(ditalanginSettled)
         )
-        assertEquals(50_000L, snapAfterRepay.totalSpent)
+        assertEquals(0L, snapAfterRepay.totalSpent)
+        assertEquals(950_000L, snapAfterRepay.trackedLiquidFunds)
         assertEquals(950_000L, snapAfterRepay.ownedLiquidFunds)
         assertEquals(0L, snapAfterRepay.activeDebtTotal)
         assertEquals(950_000L, snapAfterRepay.expectedPhysicalCash)
+        assertEquals(80_000L, snapAfterRepay.safeToSpendToday)
+        assertEquals(230_000L, snapAfterRepay.surplusBuffer)
+        assertEquals(0L, snapAfterRepay.entryImpacts["rep1"]!!.overspendPortion)
+        assertEquals(950_000L, snapAfterRepay.dailySummaries["2026-10-02"]!!.remainingFundsAfter)
 
         val loanIncome = mkEntry("inc-loan", 200_000L, "2026-10-01", kind = TransactionKind.INCOME)
             .copy(direction = TransactionDirection.IN, incomeDisposition = IncomeDisposition.LOAN_BORROWED)
@@ -2514,12 +2532,15 @@ class DomainTests {
         val snapLoanActive = RunwayEngine.computeRunwaySnapshot(
             ledger, pace, listOf(loanIncome), todayDateKey = "2026-10-01", payables = listOf(cashLoanActive)
         )
+        assertEquals(1_200_000L, snapLoanActive.trackedLiquidFunds)
         assertEquals(1_000_000L, snapLoanActive.ownedLiquidFunds)
         assertEquals(80_000L, snapLoanActive.todayAllowance)
+        assertEquals(400_000L, snapLoanActive.surplusBuffer)
         assertEquals(0L, snapLoanActive.totalSpent)
         assertEquals(200_000L, snapLoanActive.activeDebtTotal)
-        // Physical cash holds the borrowed 200k -> C_expected = 1,200k!
+        // Physical cash holds the borrowed 200k -> C_liquid = 1,200k, C_expected = 1,200k
         assertEquals(1_200_000L, snapLoanActive.expectedPhysicalCash)
+        assertEquals(1_200_000L, snapLoanActive.dailySummaries["2026-10-01"]!!.remainingFundsAfter)
 
         val cashLoanSettled = cashLoanActive.copy(amountSettled = 200_000L, status = PayableStatus.SETTLED)
         val loanRepayExpense = mkEntry("rep2", 200_000L, "2026-10-02").copy(debtRepaidTotal = 200_000L)
@@ -2527,9 +2548,74 @@ class DomainTests {
             ledger, pace, listOf(loanIncome, loanRepayExpense), todayDateKey = "2026-10-02", payables = listOf(cashLoanSettled)
         )
         assertEquals(0L, snapLoanSettled.totalSpent)
+        assertEquals(1_000_000L, snapLoanSettled.trackedLiquidFunds)
         assertEquals(1_000_000L, snapLoanSettled.ownedLiquidFunds)
         assertEquals(0L, snapLoanSettled.activeDebtTotal)
         assertEquals(1_000_000L, snapLoanSettled.expectedPhysicalCash)
+        assertEquals(80_000L, snapLoanSettled.safeToSpendToday)
+        assertEquals(280_000L, snapLoanSettled.surplusBuffer)
+        assertEquals(1_000_000L, snapLoanSettled.dailySummaries["2026-10-02"]!!.remainingFundsAfter)
+    }
+
+    @Test
+    fun survivalCashOnHandHandlesManualRepaymentsBufferExhaustionAndOpenRunway() {
+        // Mode 1 open rolling runway: CASH_LOAN extends runwayDays while ownedLiquidFunds stays unchanged
+        val openLedger = mkLedger(500_000L, "2026-10-01")
+        val openPace = listOf(mkPace(dailyTarget = 50_000L, targetDateKey = null))
+        val loan = PayableRecord(
+            id = "p-loan", entryId = null,
+            counterparty = "Alice", origin = PayableOrigin.CASH_LOAN,
+            amountTotal = 200_000L, amountSettled = 0L, status = PayableStatus.ACTIVE,
+            note = null, occurredDateKey = "2026-10-01",
+            createdAt = "2026-10-01T06:00:00.000Z", updatedAt = "2026-10-01T06:00:00.000Z"
+        )
+        val snapWithLoan = RunwayEngine.computeRunwaySnapshot(
+            openLedger, openPace, emptyList(), todayDateKey = "2026-10-02", payables = listOf(loan)
+        )
+        assertEquals(700_000L, snapWithLoan.trackedLiquidFunds)
+        assertEquals(500_000L, snapWithLoan.ownedLiquidFunds)
+        assertEquals(14, snapWithLoan.runwayDays)
+        assertEquals(50_000L, snapWithLoan.safeToSpendToday)
+        assertEquals(700_000L, snapWithLoan.dailySummaries["2026-10-02"]!!.remainingFundsAfter)
+
+        // Manual PayableSettlement (expenseEntryId = null) on day 3 reduces trackedLiquidFunds & runwayDays on day 3
+        val partiallyPaidLoan = loan.copy(amountSettled = 150_000L, updatedAt = "2026-10-03T04:00:00.000Z")
+        val manualSettlement = PayableSettlement(
+            id = "ps-1", payableId = "p-loan", amount = 150_000L,
+            expenseEntryId = null, note = "Cicil tunai", createdAt = "2026-10-03T04:00:00.000Z"
+        )
+        val snapAfterManualPay = RunwayEngine.computeRunwaySnapshot(
+            openLedger, openPace, emptyList(),
+            todayDateKey = "2026-10-03",
+            payables = listOf(partiallyPaidLoan),
+            payableSettlements = listOf(manualSettlement)
+        )
+        assertEquals(550_000L, snapAfterManualPay.trackedLiquidFunds)
+        assertEquals(500_000L, snapAfterManualPay.ownedLiquidFunds)
+        assertEquals(50_000L, snapAfterManualPay.activeDebtTotal)
+        assertEquals(11, snapAfterManualPay.runwayDays)
+        assertEquals(50_000L, snapAfterManualPay.safeToSpendToday)
+        assertEquals(0L, snapAfterManualPay.totalSpent)
+        assertEquals(550_000L, snapAfterManualPay.dailySummaries["2026-10-03"]!!.remainingFundsAfter)
+
+        // Mode 2 large Talangan exhausting surplusBuffer tightens todayAllowance smoothly without red daily overspend
+        val m2Ledger = mkLedger(1_000_000L, "2026-10-01")
+        val m2Pace = listOf(mkPace(dailyTarget = 80_000L, targetDateKey = "2026-10-11")) // 10 days -> needed 800k, buffer 200k
+        val bigTalangan = mkEntry("tal1", 400_000L, "2026-10-01").copy(
+            lentTotal = 400_000L, lentSettled = 0L, lentActive = 400_000L
+        )
+        val snapTightened = RunwayEngine.computeRunwaySnapshot(
+            m2Ledger, m2Pace, listOf(bigTalangan), todayDateKey = "2026-10-01"
+        )
+        assertEquals(600_000L, snapTightened.trackedLiquidFunds)
+        assertEquals(600_000L, snapTightened.ownedLiquidFunds)
+        assertEquals(60_000L, snapTightened.todayAllowance)
+        assertEquals(60_000L, snapTightened.safeToSpendToday)
+        assertEquals(0L, snapTightened.surplusBuffer)
+        assertEquals(0L, snapTightened.totalSpent)
+        assertEquals(0L, snapTightened.entryImpacts["tal1"]!!.overspendPortion)
+        assertEquals(RunwayHealthState.SMOOTHING, snapTightened.health)
+        assertEquals(600_000L, snapTightened.dailySummaries["2026-10-01"]!!.remainingFundsAfter)
     }
 
     @Test
@@ -2603,8 +2689,10 @@ class DomainTests {
             checkpoints = listOf(scopeCp, driftCp)
         )
         assertEquals(1_150_000L, expected.ownedLiquidFunds)
+        assertEquals(1_150_000L, expected.trackedLiquidFunds)
         assertEquals(200_000L, expected.scopeCorrections)
         assertEquals(1_150_000L, expected.expectedPhysicalCash)
+        assertEquals(expected.trackedLiquidFunds + expected.unassignedIncomeTotal, expected.expectedPhysicalCash)
 
         // Late-signal guard checks
         val lateExpense = mkEntry("late-1", 25_000L, "2026-10-05", "08:00:00.000Z")

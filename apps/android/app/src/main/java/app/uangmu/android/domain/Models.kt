@@ -449,6 +449,7 @@ data class RunwaySnapshot(
     val todayDateKey: String,
     val initialLiquidFunds: Long,
     val ownedLiquidFunds: Long,
+    val trackedLiquidFunds: Long,
     val expectedPhysicalCash: Long,
     val activeDebtTotal: Long,
     val unassignedIncomeTotal: Long,

@@ -63,13 +63,15 @@ class UangmuRunwayWidget : AppWidgetProvider() {
             } else {
                 val entries = db.listAllEntriesWithEvidences()
                 val payables = db.listAllPayables()
+                val payableSettlements = db.listAllPayableSettlements()
                 val checkpoints = db.listBalanceCheckpoints()
                 val snap = RunwayEngine.computeRunwaySnapshot(
                     ledger = ledger,
                     paceHistory = paceHistory,
                     entries = entries,
                     payables = payables,
-                    checkpoints = checkpoints
+                    checkpoints = checkpoints,
+                    payableSettlements = payableSettlements
                 )
                 val (label, colorHex) = when (snap.health) {
                     RunwayHealthState.HEALTHY -> "Sesuai target" to "#00B86B"

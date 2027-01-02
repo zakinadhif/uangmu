@@ -123,6 +123,9 @@ private fun UangmuApp() {
     val payables = remember(dbVersion, ledgerConfig != null) {
         if (ledgerConfig != null) repo.db.listAllPayables() else emptyList()
     }
+    val payableSettlements = remember(dbVersion, ledgerConfig != null) {
+        if (ledgerConfig != null) repo.db.listAllPayableSettlements() else emptyList()
+    }
     val activePayables = remember(payables) {
         payables.filter { it.status == PayableStatus.ACTIVE }
     }
@@ -302,7 +305,7 @@ private fun UangmuApp() {
                 selectedSummaryDateKey?.let(::add)
             }
         }
-        val snapshot = remember(ledgerConfig, paceHistory, entries, payables, checkpoints, currentTodayKey, summaryDatesNeeded) {
+        val snapshot = remember(ledgerConfig, paceHistory, entries, payables, payableSettlements, checkpoints, currentTodayKey, summaryDatesNeeded) {
             RunwayEngine.computeRunwaySnapshot(
                 ledger = ledgerConfig,
                 paceHistory = paceHistory,
@@ -310,7 +313,8 @@ private fun UangmuApp() {
                 todayDateKey = currentTodayKey,
                 payables = payables,
                 checkpoints = checkpoints,
-                summaryDateKeys = summaryDatesNeeded
+                summaryDateKeys = summaryDatesNeeded,
+                payableSettlements = payableSettlements
             )
         }
         val currentPace = remember(paceHistory, currentTodayKey) {

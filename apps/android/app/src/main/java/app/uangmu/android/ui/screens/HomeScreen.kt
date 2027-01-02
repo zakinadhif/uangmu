@@ -231,7 +231,7 @@ fun HomeScreen(
                                     }
                                 }
                                 Text(
-                                    text = "Sisa uang tercatat ${IdrAndWib.formatIdr(snapshot.ownedLiquidFunds)}. Pelacakan tetap berjalan normal.",
+                                    text = "Sisa uang tercatat ${IdrAndWib.formatIdr(snapshot.trackedLiquidFunds)}. Pelacakan tetap berjalan normal.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = UangmuColors.Ink
                                 )
@@ -408,10 +408,10 @@ fun HomeScreen(
                                         color = UangmuColors.InkSubtle
                                     )
                                     Text(
-                                        text = IdrAndWib.formatIdr(snapshot.ownedLiquidFunds),
+                                        text = IdrAndWib.formatIdr(snapshot.trackedLiquidFunds),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = if (snapshot.ownedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
+                                        color = if (snapshot.trackedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
                                     )
                                     Text(
                                         text = when {

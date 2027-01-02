@@ -393,9 +393,9 @@ fun ReceivablesSheet(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = if (payableOrigin == PayableOrigin.DITALANGIN) {
-                                "Dihitung sebagai pengeluaran hari ini; saat dilunasi nanti tidak dihitung ganda."
+                                "Dicatat di utang aktif (mengurangi dana bersih); uang tercatat berkurang saat dilunasi nanti."
                             } else {
-                                "Uang pinjaman tidak menambah dana belanja atau kelebihan; pelunasan tidak dihitung pengeluaran."
+                                "Menambah uang tercatat untuk bertahan hidup dan dicatat di utang aktif; tidak menambah dana bersih/kelebihan."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = UangmuColors.InkMuted

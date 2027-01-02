@@ -124,18 +124,18 @@ fun SettingsScreen(
     val draftDateValid = targetDateKey.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
     val draftDays = if (draftDateValid) max(1, IdrAndWib.diffWibDays(todayKey, targetDateKey.trim())) else 30
     val draftBuffer = RunwayEngine.computeHorizonBuffer(
-        totalFunds = snapshot.ownedLiquidFunds,
+        totalFunds = snapshot.trackedLiquidFunds,
         dailyTarget = draftDaily,
         totalDays = draftDays,
         protectedReserve = draftReserve
     )
     val draftRunwayDays = if (draftDaily > 0L) {
-        (max(0L, snapshot.ownedLiquidFunds - draftReserve) / draftDaily).toInt()
+        (max(0L, snapshot.trackedLiquidFunds - draftReserve) / draftDaily).toInt()
     } else 0
-    val draftMaxDaily = if (snapshot.ownedLiquidFunds > draftReserve) {
-        ((snapshot.ownedLiquidFunds - draftReserve).toDouble() / draftDays.toDouble()).roundToLong()
+    val draftMaxDaily = if (snapshot.trackedLiquidFunds > draftReserve) {
+        ((snapshot.trackedLiquidFunds - draftReserve).toDouble() / draftDays.toDouble()).roundToLong()
     } else 0L
-    val draftOverBudget = useTargetDate && draftDaily * draftDays > max(0L, snapshot.ownedLiquidFunds - draftReserve)
+    val draftOverBudget = useTargetDate && draftDaily * draftDays > max(0L, snapshot.trackedLiquidFunds - draftReserve)
 
     val activeChannels = remember(notificationAccessEnabled, pairedInbox.isRelayActive) {
         buildSet {
@@ -218,12 +218,20 @@ fun SettingsScreen(
                         color = UangmuColors.InkSubtle
                     )
                     Text(
-                        text = IdrAndWib.formatIdr(snapshot.ownedLiquidFunds),
+                        text = IdrAndWib.formatIdr(snapshot.trackedLiquidFunds),
                         fontSize = 28.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.6).sp,
-                        color = if (snapshot.ownedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
+                        color = if (snapshot.trackedLiquidFunds < 0L) UangmuColors.EatingSavings else UangmuColors.Ink
                     )
+                    if (snapshot.activeDebtTotal > 0L) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Termasuk utang aktif ${IdrAndWib.formatIdr(snapshot.activeDebtTotal)} · dana bersih ${IdrAndWib.formatIdr(snapshot.ownedLiquidFunds)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UangmuColors.InkSubtle
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Saldo awal ${IdrAndWib.formatIdr(ledger.initialLiquidFunds)} · ${IdrAndWib.formatWibDateLabel(ledger.initializedDateKey, todayKey)}",

@@ -23,6 +23,7 @@ import app.uangmu.android.domain.LedgerConfig
 import app.uangmu.android.domain.PaceSetting
 import app.uangmu.android.domain.PayableOrigin
 import app.uangmu.android.domain.PayableRecord
+import app.uangmu.android.domain.PayableSettlement
 import app.uangmu.android.domain.PayableStatus
 import app.uangmu.android.domain.RECONCILIATION_ADJUSTMENT_ARCHETYPE_ID
 import app.uangmu.android.domain.ReceivableRecord
@@ -2275,6 +2276,30 @@ class UangmuDatabase private constructor(context: Context) :
                         occurredDateKey = c.getString(c.getColumnIndexOrThrow("occurred_date_key")),
                         createdAt = c.getString(c.getColumnIndexOrThrow("created_at")),
                         updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun listAllPayableSettlements(): List<PayableSettlement> {
+        val out = mutableListOf<PayableSettlement>()
+        readableDatabase.rawQuery(
+            """SELECT * FROM "payable_settlements" ORDER BY "created_at" ASC""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val expIdx = c.getColumnIndexOrThrow("expense_entry_id")
+                val noteIdx = c.getColumnIndexOrThrow("note")
+                out.add(
+                    PayableSettlement(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        payableId = c.getString(c.getColumnIndexOrThrow("payable_id")),
+                        amount = c.getLong(c.getColumnIndexOrThrow("amount")),
+                        expenseEntryId = if (c.isNull(expIdx)) null else c.getString(expIdx),
+                        note = if (c.isNull(noteIdx)) null else c.getString(noteIdx),
+                        createdAt = c.getString(c.getColumnIndexOrThrow("created_at"))
                     )
                 )
             }

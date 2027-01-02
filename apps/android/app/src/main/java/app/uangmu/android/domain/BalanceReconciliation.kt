@@ -1,6 +1,7 @@
 package app.uangmu.android.domain
 
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Pure-Kotlin balance conservation math, reconciliation bridge, late-signal guard,
@@ -14,6 +15,7 @@ object BalanceReconciliation {
         val scopeCorrections: Long,
         val ownedLiquidFunds: Long,
         val activeDebtTotal: Long,
+        val trackedLiquidFunds: Long,
         val unassignedIncomeTotal: Long,
         val expectedPhysicalCash: Long
     )
@@ -28,15 +30,26 @@ object BalanceReconciliation {
     fun effectiveExpenseOutflow(entry: UangmuEntry): Long =
         max(0L, entry.amount - entry.lentSettled - entry.debtRepaidTotal)
 
+    fun activeLentOutflow(entry: UangmuEntry): Long {
+        val eff = effectiveExpenseOutflow(entry)
+        return min(eff, max(0L, entry.lentActive))
+    }
+
+    fun personalConsumptionOutflow(entry: UangmuEntry): Long {
+        val eff = effectiveExpenseOutflow(entry)
+        return max(0L, eff - min(eff, max(0L, entry.lentActive)))
+    }
+
     /**
      * Cash conservation & physical cash reconciliation bridge:
-     *   F_owned = F_init + confirmedInflows - effectiveOutflows + scopeCorrections
-     *   C_expected = F_owned + U_active + I_unassigned
+     *   F_owned    = F_init + confirmedInflows - effectiveOutflows + scopeCorrections
+     *   C_liquid   = F_owned + U_active  (survival cash on hand, displayed as "Uang tercatat")
+     *   C_expected = C_liquid + I_unassigned = F_owned + U_active + I_unassigned
      *
      * Note:
-     * - U_active (active debt from CASH_LOAN & DITALANGIN) is ALREADY excluded from F_owned,
-     *   so physical cash exceeds F_owned by U_active.
-     * - L_active (Piutang) is ALREADY deducted from F_owned (only lentSettled is restored),
+     * - U_active (active debt from CASH_LOAN & DITALANGIN) is EXCLUDED from F_owned (never fake excess)
+     *   and INCLUDED in C_liquid ("Uang tercatat") so survival runway matches real wallet cash.
+     * - L_active (Piutang) is ALREADY deducted from both C_liquid and F_owned (only lentSettled is restored),
      *   so it is NOT subtracted again.
      */
     fun computeExpectedBalance(
@@ -82,7 +95,8 @@ object BalanceReconciliation {
             .sumOf { it.delta }
 
         val ownedLiquidFunds = ledger.initialLiquidFunds + confirmedInflows - effectiveOutflows + scopeCorrections
-        val expectedPhysicalCash = ownedLiquidFunds + activeDebtTotal + unassignedIncomeTotal
+        val trackedLiquidFunds = ownedLiquidFunds + activeDebtTotal
+        val expectedPhysicalCash = trackedLiquidFunds + unassignedIncomeTotal
 
         return ExpectedBalanceBreakdown(
             initialLiquidFunds = ledger.initialLiquidFunds,
@@ -91,6 +105,7 @@ object BalanceReconciliation {
             scopeCorrections = scopeCorrections,
             ownedLiquidFunds = ownedLiquidFunds,
             activeDebtTotal = activeDebtTotal,
+            trackedLiquidFunds = trackedLiquidFunds,
             unassignedIncomeTotal = unassignedIncomeTotal,
             expectedPhysicalCash = expectedPhysicalCash
         )

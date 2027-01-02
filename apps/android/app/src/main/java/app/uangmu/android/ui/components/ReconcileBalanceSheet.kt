@@ -339,8 +339,7 @@ fun ReconcileBalanceSheet(
                             .background(UangmuColors.Surface, RoundedCornerShape(14.dp))
                             .padding(14.dp)
                     ) {
-                        FormulaRow("Uang tercatat", expected.ownedLiquidFunds)
-                        FormulaRow("+ Utang aktif", expected.activeDebtTotal)
+                        FormulaRow("Uang tercatat", expected.trackedLiquidFunds)
                         FormulaRow("+ Uang masuk belum ditandai", expected.unassignedIncomeTotal)
                         Spacer(Modifier.height(6.dp))
                         HorizontalDivider(color = UangmuColors.Border)
@@ -358,6 +357,14 @@ fun ReconcileBalanceSheet(
                                 text = IdrAndWib.formatIdr(expected.expectedPhysicalCash),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        if (expected.activeDebtTotal > 0L) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Catatan: Uang tercatat sudah termasuk utang aktif (${IdrAndWib.formatIdr(expected.activeDebtTotal)}); dana bersih ${IdrAndWib.formatIdr(expected.ownedLiquidFunds)}.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UangmuColors.InkSubtle
                             )
                         }
                         if (activeReceivablesTotal > 0L) {
