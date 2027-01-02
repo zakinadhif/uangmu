@@ -120,6 +120,21 @@ object IdrAndWib {
         return bodyMarkers.any { bodyCombined.contains(it.lowercase(Locale.US)) }
     }
 
+    private val EXACT_RP_AMOUNT_PATTERN = Regex(
+        """(?:Rp|IDR)\.?\s*(\d+(?:[.,]\d+)*)(?!(?:[0-9a-zA-Z]|[.,]\d|\s*(?:rb|ribu|jt|juta|k)\b))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractExactIdrAmount(text: String, allowZero: Boolean = false): Long? {
+        for (match in EXACT_RP_AMOUNT_PATTERN.findAll(text)) {
+            val parsed = parseIdrAmountString(match.groupValues[1])
+            if (parsed != null && (if (allowZero) parsed >= 0L else parsed > 0L)) return parsed
+        }
+        return null
+    }
+
+    fun hasExactIdrAmount(text: String): Boolean = extractExactIdrAmount(text) != null
+
     fun parseIdrAmountString(rawNumeric: String): Long? {
         val cleaned = rawNumeric.trim().replace(Regex("\\s+"), "")
         if (cleaned.isEmpty()) return null

@@ -116,18 +116,6 @@ object BankJagoHandler : SpendHandler {
         """^(?:gojek|go-jek|grab|tokopedia|shopee|blibli|lazada|bukalapak|traveloka|tiket\.?com)$""",
         RegexOption.IGNORE_CASE
     )
-    private val NON_TX_PATTERN = Regex(
-        """\b(?:otp|kode\s+verifikasi|verification\s+code|login|masuk\s+dari\s+perangkat|perangkat\s+baru|new\s+device|pin\s+(?:berubah|diubah|changed)|password|kata\s+sandi|promo|cashback|discounts?|diskon|bonus|voucher|hemat\s+hingga|potongan\s+harga|tap\s+to\s+get|get\s+up\s+to|cek\s+promonya|turun\s+harga|gratis\s+ongkir|undang\s+teman|invite\s+friends|bunga|interest\s+rate|free\s+cash\s+withdrawals?|tap\s+to\s+see|gratis(?:\s+biaya\s+admin)?|klaim|hadiah|berhadiah|kupon|flash\s+deal|pay\s+easily)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val FAILED_PATTERN = Regex(
-        """\b(?:gagal|failed|ditolak|declined|dibatalkan|cancelled)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val RP_AMOUNT_PATTERN = Regex(
-        """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))""",
-        RegexOption.IGNORE_CASE
-    )
     private val NUMERIC_PAN_PATTERN = Regex("""^\d{10,}$""")
 
     // Optional boilerplate prefix/suffix for 100% anchored Bank Jago templates
@@ -322,8 +310,7 @@ object BankJagoHandler : SpendHandler {
 
             val rawAmount = getSummaryValue(summaryRows, listOf("amount"))
                 ?.firstOrNull().orEmpty()
-            val amount = RP_AMOUNT_PATTERN.find(rawAmount)?.groupValues?.getOrNull(1)
-                ?.let { IdrAndWib.parseIdrAmountString(it) }
+            val amount = IdrAndWib.extractExactIdrAmount(rawAmount)
             if (amount == null || amount <= 0L) {
                 return HandlerParseResult.Unparsed("Gagal membaca nominal dari \"$rawAmount\"")
             }
@@ -349,9 +336,7 @@ object BankJagoHandler : SpendHandler {
                 ?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             val rawTip = getSummaryValue(summaryRows, listOf("tip amount", "tip"))
                 ?.firstOrNull()
-            val tipAmount = rawTip?.let {
-                RP_AMOUNT_PATTERN.find(it)?.groupValues?.getOrNull(1)?.let { n -> IdrAndWib.parseIdrAmountString(n) }
-            }
+            val tipAmount = rawTip?.let { IdrAndWib.extractExactIdrAmount(it, allowZero = true) }
 
             val merchantNorm = IdrAndWib.normalizePersonName(merchant)
             val isSelfRecipient = holderNorm.length >= 3 && merchantNorm == holderNorm
@@ -495,21 +480,12 @@ object BankJagoHandler : SpendHandler {
         val rawSummary = if (body.isNotEmpty()) "$title — $body".take(140) else title.take(140)
 
         if (combined.isEmpty()) {
-            return HandlerParseResult.Ignored("Notifikasi kosong")
+            return HandlerParseResult.Unparsed("Notifikasi kosong")
         }
 
-        val amount = RP_AMOUNT_PATTERN.find(combined)?.groupValues?.getOrNull(1)
-            ?.let { IdrAndWib.parseIdrAmountString(it) }
+        val amount = IdrAndWib.extractExactIdrAmount(combined)
         if (amount == null || amount <= 0L) {
-            return if (NON_TX_PATTERN.containsMatchIn(combined)) {
-                HandlerParseResult.Ignored("Notifikasi non-transaksi (keamanan/promo/info)")
-            } else {
-                HandlerParseResult.Ignored("Tidak ada nominal rupiah pada notifikasi Bank Jago")
-            }
-        }
-
-        if (FAILED_PATTERN.containsMatchIn(combined)) {
-            return HandlerParseResult.Ignored("Notifikasi transaksi gagal/dibatalkan")
+            return HandlerParseResult.Unparsed("Tidak ada nominal rupiah pada notifikasi Bank Jago")
         }
 
         // 1. Pocket outflow (EN — observed)
@@ -612,10 +588,6 @@ object BankJagoHandler : SpendHandler {
                     )
                 )
             }
-        }
-
-        if (NON_TX_PATTERN.containsMatchIn(combined)) {
-            return HandlerParseResult.Ignored("Notifikasi non-transaksi (keamanan/promo/info)")
         }
 
         return HandlerParseResult.Unparsed("Format notifikasi Bank Jago belum cocok dengan arketipe yang dikenali")

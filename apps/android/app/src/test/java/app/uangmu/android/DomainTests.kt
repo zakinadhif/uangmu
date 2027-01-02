@@ -112,7 +112,7 @@ class DomainTests {
                 postedAt = "2026-10-30T05:00:00.000Z"
             )
         )
-        assertTrue(otp is HandlerParseResult.Ignored)
+        assertTrue(otp is HandlerParseResult.Unparsed)
         assertNotNull(HandlerRegistry.findForNotification(
             RawNotificationInput("5", "com.jago.digitalBanking", "x", "y", postedAt = "2026-10-30T05:00:00.000Z")
         ))
@@ -260,12 +260,12 @@ class DomainTests {
         val promoTo = BankJagoHandler.parseNotification(
             RawNotificationInput("fp-1", "com.jago.digitalBanking", "Jago", "Promo cashback Rp 50.000 to claim now.", postedAt = postedAt)
         )
-        assertTrue(promoTo is HandlerParseResult.Ignored)
+        assertTrue(promoTo is HandlerParseResult.Unparsed)
 
         val bonusReceived = BankJagoHandler.parseNotification(
             RawNotificationInput("fp-2", "com.jago.digitalBanking", "Jago", "Bonus Rp 10.000 received soon if you invite.", postedAt = postedAt)
         )
-        assertTrue(bonusReceived is HandlerParseResult.Ignored)
+        assertTrue(bonusReceived is HandlerParseResult.Unparsed)
 
         val shorthandPromo = BankJagoHandler.parseNotification(
             RawNotificationInput(
@@ -276,7 +276,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(shorthandPromo is HandlerParseResult.Ignored)
+        assertTrue(shorthandPromo is HandlerParseResult.Unparsed)
 
         val legitBonusMerchant = BankJagoHandler.parseNotification(
             RawNotificationInput(
@@ -1353,13 +1353,13 @@ class DomainTests {
         )
         assertTrue(SignalReparser.reparse(bodylessEmailLog) is SignalReparseOutcome.StillUnparsed)
 
-        // 5. Promo notification reparses to Ignored; truly unrecognized tx remains StillUnparsed
+        // 5. Unmatched notifications (promo or unrecognized tx) remain StillUnparsed
         val promoNotif = legacyNotif.copy(
             id = "u6",
             rawSummary = "Jago — Promo cashback Rp 50.000 to claim now.",
             rawPayload = """{"title":"Jago","text":"Promo cashback Rp 50.000 to claim now."}"""
         )
-        assertTrue(SignalReparser.reparse(promoNotif) is SignalReparseOutcome.Ignored)
+        assertTrue(SignalReparser.reparse(promoNotif) is SignalReparseOutcome.StillUnparsed)
 
         val unknownNotif = legacyNotif.copy(
             id = "u7",
@@ -1440,7 +1440,7 @@ class DomainTests {
         assertTrue(walletTransfer is HandlerParseResult.Parsed)
         assertEquals(TransactionKind.TRANSFER, (walletTransfer as HandlerParseResult.Parsed).signal.kind)
 
-        // GoPay Coins earned / expired ignored
+        // GoPay Coins earned / expired route to Unparsed (binary parser, no marketing denylist)
         val coinsEarned = GoPayHandler.parseNotification(
             RawNotificationInput(
                 id = "gp-5",
@@ -1450,7 +1450,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(coinsEarned is HandlerParseResult.Ignored)
+        assertTrue(coinsEarned is HandlerParseResult.Unparsed)
 
         val coinsExpired = GoPayHandler.parseNotification(
             RawNotificationInput(
@@ -1461,9 +1461,9 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(coinsExpired is HandlerParseResult.Ignored)
+        assertTrue(coinsExpired is HandlerParseResult.Unparsed)
 
-        // Promo with shorthand amount ignored
+        // Promo with shorthand amount routes to Unparsed (and lacks exact Rp amount)
         val shorthandPromo = GoPayHandler.parseNotification(
             RawNotificationInput(
                 id = "gp-7",
@@ -1473,7 +1473,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(shorthandPromo is HandlerParseResult.Ignored)
+        assertTrue(shorthandPromo is HandlerParseResult.Unparsed)
 
         // Unrecognized GoPay notification with exact Rp amount stays Unparsed
         val unrecognized = GoPayHandler.parseNotification(
@@ -1676,7 +1676,7 @@ class DomainTests {
             assertTrue("Expected Unparsed for ${input.id}", BankJagoHandler.parseNotification(input) is HandlerParseResult.Unparsed)
         }
 
-        // Promo notification ignored
+        // Promo notification routes to Unparsed (no marketing denylist)
         val holyLandPromo = BankJagoHandler.parseNotification(
             RawNotificationInput(
                 id = "bj-pr-1",
@@ -1686,7 +1686,7 @@ class DomainTests {
                 postedAt = postedAt
             )
         )
-        assertTrue(holyLandPromo is HandlerParseResult.Ignored)
+        assertTrue(holyLandPromo is HandlerParseResult.Unparsed)
 
         // Only observed Bank Jago archetypes registered
         assertEquals(
@@ -1755,10 +1755,8 @@ class DomainTests {
             assertTrue("Expected Unparsed for ${input.id}", GoPayHandler.parseNotification(input) is HandlerParseResult.Unparsed)
         }
 
-        // Promo & insight false-positive guards
-        val ignoredInputs = listOf(
-            RawNotificationInput("gp-fp-1", "com.gojek.gopay", "GoPay", "Anda telah menerima voucher cashback sebanyak Rp50.000.", postedAt = postedAt),
-            RawNotificationInput("gp-fp-2", "com.gojek.gopay", "GoPay", "Anda telah menerima GoPay Coins sebanyak Rp5.000.", postedAt = postedAt),
+        // Observed promos & insights route to Unparsed (binary parser, no marketing denylist)
+        val unparsedNoiseInputs = listOf(
             RawNotificationInput("gp-fp-3", "com.gojek.gopay", "0% khusus yang terpilih", "Aktifkan GoPay Later sekarang, bunga SELALU 0%!", postedAt = postedAt),
             RawNotificationInput("gp-fp-4", "com.gojek.gopay", "Netflix & Chill, GRATIS 1 Bulan!", "User, ambil voucher Netflix GRATIS 1 bulan! Klaim sekarang!", postedAt = postedAt),
             RawNotificationInput("gp-fp-5", "com.gojek.gopay", "Lanjutin pembelian tiket XXI-mu", "Dapetin GRATIS biaya admin!", postedAt = postedAt),
@@ -1766,8 +1764,8 @@ class DomainTests {
             RawNotificationInput("gp-fp-7", "com.gojek.gopay", "See what you spent on last month", "You spent on 8 categories in December. Learn more to stay in control of your expenses.", postedAt = postedAt),
             RawNotificationInput("gp-fp-8", "com.gojek.gopay", "See what you spent on last month", "You spent Rp500.000 on 8 categories in December. Learn more to stay in control of your expenses.", postedAt = postedAt)
         )
-        for (input in ignoredInputs) {
-            assertTrue("Expected ignored for ${input.id}", GoPayHandler.parseNotification(input) is HandlerParseResult.Ignored)
+        for (input in unparsedNoiseInputs) {
+            assertTrue("Expected Unparsed for ${input.id}", GoPayHandler.parseNotification(input) is HandlerParseResult.Unparsed)
         }
 
         // Only observed GoPay archetypes registered
@@ -1973,8 +1971,26 @@ class DomainTests {
             assertEquals("Handler mismatch for $id", expectedHandlerId, handler.id)
 
             val result = handler.parseNotification(notif)
-            if (expectedOutcome == "ignored") {
-                assertTrue("Expected Ignored for $id, got $result", result is HandlerParseResult.Ignored)
+            if (expectedOutcome == "unparsed") {
+                assertTrue("Expected Unparsed for $id, got $result", result is HandlerParseResult.Unparsed)
+                val asLog = HandlerSignalLog(
+                    id = id,
+                    handlerId = handler.id,
+                    channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                    outcome = "unparsed",
+                    amount = null,
+                    merchant = null,
+                    reason = (result as HandlerParseResult.Unparsed).reason,
+                    rawSummary = "${notif.title} — ${notif.text}".take(140),
+                    rawPayload = SignalReparser.encodeNotificationPayload(notif),
+                    linkedEntryId = null,
+                    occurredAt = notif.postedAt,
+                    createdAt = notif.postedAt
+                )
+                assertFalse(
+                    "Observed non-tx unparsed sample $id should not contain an exact Rp amount",
+                    SignalReparser.hasExactIdrAmount(asLog)
+                )
             } else {
                 assertTrue("Expected Parsed for $id, got $result", result is HandlerParseResult.Parsed)
                 val sig = (result as HandlerParseResult.Parsed).signal
@@ -2023,5 +2039,86 @@ class DomainTests {
             .toSet()
         val missingEmailArchetypes = registeredEmailArchetypes - coveredEmailArchetypes
         assertTrue("Missing email archetype samples: $missingEmailArchetypes", missingEmailArchetypes.isEmpty())
+    }
+
+    @Test
+    fun detectsExactIdrAmountAndRejectsShorthand() {
+        assertEquals(12_000L, IdrAndWib.extractExactIdrAmount("You paid Rp 12.000 to Warung"))
+        assertEquals(42_200L, IdrAndWib.extractExactIdrAmount("Top up Rp42.200 via BNI"))
+        assertEquals(50_000L, IdrAndWib.extractExactIdrAmount("IDR 50.000"))
+        assertEquals(2_500L, IdrAndWib.extractExactIdrAmount("Cuma Rp2.500 bisa dapet voucher"))
+
+        assertNull(IdrAndWib.extractExactIdrAmount("Tap to get up to a Rp500K bonus"))
+        assertNull(IdrAndWib.extractExactIdrAmount("Diskon hingga Rp 50rb pakai GoPay"))
+        assertNull(IdrAndWib.extractExactIdrAmount("Berhadiah s.d. 100rb Coins"))
+        assertNull(IdrAndWib.extractExactIdrAmount("Cashback Rp 1,5jt"))
+        assertNull(IdrAndWib.extractExactIdrAmount("Rp 0"))
+        assertNull(IdrAndWib.extractExactIdrAmount("42 GoPay Coins"))
+
+        val longTextWithAmount = "A".repeat(160) + " Rp 15.000"
+        val longNotif = RawNotificationInput(
+            id = "long-1",
+            packageName = "com.jago.digitalBanking",
+            title = "Jago",
+            text = longTextWithAmount,
+            bigText = longTextWithAmount,
+            postedAt = "2027-01-02T05:00:00.000Z"
+        )
+        val longLog = HandlerSignalLog(
+            id = "log-long",
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = "unparsed",
+            amount = null,
+            merchant = null,
+            reason = "unparsed",
+            rawSummary = longTextWithAmount.take(140),
+            rawPayload = SignalReparser.encodeNotificationPayload(longNotif),
+            linkedEntryId = null,
+            occurredAt = longNotif.postedAt,
+            createdAt = longNotif.postedAt
+        )
+        assertTrue(SignalReparser.hasExactIdrAmount(longLog))
+    }
+
+    @Test
+    fun selectsOnlyOldOrExcessNonNominalUnparsedLogsForPruning() {
+        val nowIso = "2027-01-10T00:00:00.000Z"
+        val nowMs = IdrAndWib.parseIsoToEpochMs(nowIso)!!
+
+        fun mkLog(id: String, outcome: String, createdAt: String, text: String) = HandlerSignalLog(
+            id = id,
+            handlerId = "bank-jago",
+            channel = EvidenceChannel.ANDROID_NOTIFICATION,
+            outcome = outcome,
+            amount = if (outcome == "expense") 10_000L else null,
+            merchant = null,
+            reason = null,
+            rawSummary = text,
+            rawPayload = SignalReparser.encodeNotificationPayload(
+                RawNotificationInput(id, "com.jago.digitalBanking", "Jago", text, postedAt = createdAt)
+            ),
+            linkedEntryId = null,
+            occurredAt = createdAt,
+            createdAt = createdAt
+        )
+
+        val logs = listOf(
+            mkLog("keep-parsed", "expense", "2026-12-01T00:00:00.000Z", "Paid Rp 10.000"),
+            mkLog("keep-exact-unparsed", "unparsed", "2026-12-01T00:00:00.000Z", "New format Rp 10.000"),
+            mkLog("keep-legacy-ignored", "ignored", "2026-12-01T00:00:00.000Z", "Old promo"),
+            mkLog("keep-new-1", "unparsed", "2027-01-09T12:00:00.000Z", "Promo A Rp500K"),
+            mkLog("keep-new-2", "unparsed", "2027-01-08T12:00:00.000Z", "Promo B"),
+            mkLog("prune-cap", "unparsed", "2027-01-07T12:00:00.000Z", "Promo C"),
+            mkLog("prune-old", "unparsed", "2027-01-01T12:00:00.000Z", "Promo D")
+        )
+
+        val toPrune = SignalReparser.selectNonNominalUnparsedLogIdsToPrune(
+            logs = logs,
+            nowEpochMs = nowMs,
+            maxAgeDays = 7,
+            maxCount = 2
+        )
+        assertEquals(setOf("prune-cap", "prune-old"), toPrune.toSet())
     }
 }

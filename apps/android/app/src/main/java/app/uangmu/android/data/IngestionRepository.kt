@@ -107,22 +107,24 @@ class IngestionRepository(private val context: Context) {
                 )
             }
             is HandlerParseResult.Unparsed -> {
-                db.insertSignalLog(
-                    HandlerSignalLog(
-                        id = UUID.randomUUID().toString(),
-                        handlerId = handler.id,
-                        channel = EvidenceChannel.ANDROID_NOTIFICATION,
-                        outcome = "unparsed",
-                        amount = null,
-                        merchant = null,
-                        reason = result.reason,
-                        rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
-                        rawPayload = SignalReparser.encodeNotificationPayload(notif),
-                        linkedEntryId = null,
-                        occurredAt = notif.postedAt,
-                        createdAt = now
-                    )
+                val log = HandlerSignalLog(
+                    id = UUID.randomUUID().toString(),
+                    handlerId = handler.id,
+                    channel = EvidenceChannel.ANDROID_NOTIFICATION,
+                    outcome = "unparsed",
+                    amount = null,
+                    merchant = null,
+                    reason = result.reason,
+                    rawSummary = "${notif.title}${if (notif.text.isNotBlank()) " — ${notif.text}" else ""}".take(140),
+                    rawPayload = SignalReparser.encodeNotificationPayload(notif),
+                    linkedEntryId = null,
+                    occurredAt = notif.postedAt,
+                    createdAt = now
                 )
+                db.insertSignalLog(log)
+                if (!SignalReparser.hasExactIdrAmount(log)) {
+                    db.pruneOldNonNominalUnparsedLogs(nowIso = now)
+                }
             }
             is HandlerParseResult.Parsed -> {
                 persistParsedSignal(result.signal)
@@ -501,7 +503,7 @@ class IngestionRepository(private val context: Context) {
     }
 
     fun reparseAllUnparsedSignals(): BatchReparseResult = synchronized(INGEST_LOCK) {
-        val unparsedLogs = db.listUnparsedSignalLogs()
+        val unparsedLogs = db.listUnparsedSignalLogs().filter { SignalReparser.hasExactIdrAmount(it) }
         var parsed = 0
         var ignored = 0
         var stillUnparsed = 0

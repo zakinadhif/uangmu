@@ -18,6 +18,7 @@ import app.uangmu.android.domain.HandlerSignalLog
 import app.uangmu.android.domain.IdrAndWib
 import app.uangmu.android.domain.ReceivableRecord
 import app.uangmu.android.domain.ReceivableStatus
+import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.domain.SpendingEntry
 import app.uangmu.android.domain.TransactionDirection
 import app.uangmu.android.domain.TransactionKind
@@ -958,6 +959,34 @@ class UangmuDatabase private constructor(context: Context) :
         }
         writableDatabase.update("handler_signal_logs", cv, "id = ?", arrayOf(logId))
         bumpVersion()
+    }
+
+    fun pruneOldNonNominalUnparsedLogs(
+        maxAgeDays: Int = 7,
+        maxCount: Int = 50,
+        nowIso: String = IdrAndWib.nowIsoUtc()
+    ): Int {
+        val nowEpochMs = IdrAndWib.parseIsoToEpochMs(nowIso) ?: System.currentTimeMillis()
+        val unparsedLogs = listUnparsedSignalLogs(limit = 500)
+        val idsToDelete = SignalReparser.selectNonNominalUnparsedLogIdsToPrune(
+            logs = unparsedLogs,
+            nowEpochMs = nowEpochMs,
+            maxAgeDays = maxAgeDays,
+            maxCount = maxCount
+        )
+        if (idsToDelete.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in idsToDelete) {
+                db.delete("handler_signal_logs", "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpVersion()
+        return idsToDelete.size
     }
 
     fun hasProcessedNotification(notificationId: String): Boolean {

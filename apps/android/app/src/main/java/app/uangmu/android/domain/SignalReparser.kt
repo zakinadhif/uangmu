@@ -133,6 +133,50 @@ object SignalReparser {
         )
     }
 
+    fun hasExactIdrAmount(log: HandlerSignalLog): Boolean {
+        if (log.amount != null && log.amount > 0L) return true
+        return when (log.channel) {
+            EvidenceChannel.ANDROID_NOTIFICATION -> {
+                val input = reconstructNotification(log)
+                if (input != null) {
+                    val body = input.bigText?.takeIf { it.isNotBlank() } ?: input.text
+                    IdrAndWib.hasExactIdrAmount("${input.title}\n$body")
+                } else {
+                    IdrAndWib.hasExactIdrAmount(log.rawSummary)
+                }
+            }
+            EvidenceChannel.EMAIL -> {
+                val email = reconstructEmail(log)
+                if (email != null) {
+                    val body = email.textBody?.takeIf { it.isNotBlank() }
+                        ?: IdrAndWib.stripHtmlTags(email.htmlBody.orEmpty())
+                    IdrAndWib.hasExactIdrAmount("${email.subject.orEmpty()}\n$body")
+                } else {
+                    IdrAndWib.hasExactIdrAmount(log.rawSummary)
+                }
+            }
+            EvidenceChannel.MANUAL -> IdrAndWib.hasExactIdrAmount(log.rawSummary)
+        }
+    }
+
+    fun selectNonNominalUnparsedLogIdsToPrune(
+        logs: List<HandlerSignalLog>,
+        nowEpochMs: Long,
+        maxAgeDays: Int = 7,
+        maxCount: Int = 50
+    ): List<String> {
+        val cutoffMs = nowEpochMs - maxAgeDays.toLong() * 24L * 60L * 60L * 1000L
+        val nonNominal = logs
+            .filter { it.outcome == "unparsed" && !hasExactIdrAmount(it) }
+            .sortedByDescending { IdrAndWib.parseIsoToEpochMs(it.createdAt) ?: Long.MIN_VALUE }
+        return nonNominal.mapIndexedNotNull { idx, log ->
+            val createdMs = IdrAndWib.parseIsoToEpochMs(log.createdAt)
+            val isTooOld = createdMs != null && createdMs < cutoffMs
+            val isOverCap = idx >= maxCount
+            if (isTooOld || isOverCap) log.id else null
+        }
+    }
+
     fun reparse(log: HandlerSignalLog): SignalReparseOutcome {
         return when (log.channel) {
             EvidenceChannel.ANDROID_NOTIFICATION -> {

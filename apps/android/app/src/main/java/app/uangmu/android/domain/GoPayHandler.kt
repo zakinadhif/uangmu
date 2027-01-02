@@ -64,22 +64,6 @@ object GoPayHandler : SpendHandler {
         """^(?:gojek|go-jek|grab|tokopedia|shopee|blibli|lazada|bukalapak|traveloka|tiket\.?com)$""",
         RegexOption.IGNORE_CASE
     )
-    private val GOPAY_COINS_PATTERN = Regex(
-        """\bgopay\s+coins?\b|\bkedaluwarsa\b|\bhangus\b|\b\d+\s*(?:rb|k|jt)?\s*coins?\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val NON_TX_PATTERN = Regex(
-        """\b(?:otp|kode\s+verifikasi|verification\s+code|login|masuk\s+dari\s+perangkat|perangkat\s+baru|new\s+device|pin\s+(?:berubah|diubah|changed)|password|kata\s+sandi|promo|cashback|discounts?|diskon|bonus|voucher|hemat\s+hingga|potongan\s+harga|tap\s+to\s+get|get\s+up\s+to|cek\s+promonya|turun\s+harga|gratis\s+ongkir|undang\s+teman|invite\s+friends|bunga|interest\s+rate|gratis(?:\s+biaya\s+admin)?|klaim|hadiah|berhadiah|kartu\s+gosok|gopay\s+later|gopay\s+pinjam|learn\s+more\s+to\s+stay\s+in\s+control|spent\s+on\s+\d+\s+categor|ringkasan\s+pengeluaran|laporan\s+bulanan)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val FAILED_PATTERN = Regex(
-        """\b(?:gagal|failed|ditolak|declined|dibatalkan|cancelled)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val RP_AMOUNT_PATTERN = Regex(
-        """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))""",
-        RegexOption.IGNORE_CASE
-    )
 
     private const val AMT = """(?:Rp|IDR)\.?\s*([\d.,]+)(?!(?:[a-zA-Z]|\s*(?:rb|ribu|jt|juta|k)\b))"""
 
@@ -143,24 +127,12 @@ object GoPayHandler : SpendHandler {
         val rawSummary = if (body.isNotEmpty()) "$title — $body".take(140) else title.take(140)
 
         if (combined.isEmpty()) {
-            return HandlerParseResult.Ignored("Notifikasi kosong")
+            return HandlerParseResult.Unparsed("Notifikasi kosong")
         }
 
-        val amount = RP_AMOUNT_PATTERN.find(combined)?.groupValues?.getOrNull(1)
-            ?.let { IdrAndWib.parseIdrAmountString(it) }
+        val amount = IdrAndWib.extractExactIdrAmount(combined)
         if (amount == null || amount <= 0L) {
-            return when {
-                GOPAY_COINS_PATTERN.containsMatchIn(combined) ->
-                    HandlerParseResult.Ignored("Notifikasi GoPay Coins (non-transaksi)")
-                NON_TX_PATTERN.containsMatchIn(combined) ->
-                    HandlerParseResult.Ignored("Notifikasi non-transaksi (keamanan/promo/info)")
-                else ->
-                    HandlerParseResult.Ignored("Tidak ada nominal rupiah pada notifikasi GoPay")
-            }
-        }
-
-        if (FAILED_PATTERN.containsMatchIn(combined)) {
-            return HandlerParseResult.Ignored("Notifikasi transaksi gagal/dibatalkan")
+            return HandlerParseResult.Unparsed("Tidak ada nominal rupiah pada notifikasi GoPay")
         }
 
         // 1. Direct payment (ID — observed)
@@ -202,7 +174,7 @@ object GoPayHandler : SpendHandler {
         if (topupMatch != null) {
             val matchAmount = IdrAndWib.parseIdrAmountString(topupMatch.groupValues[1]) ?: amount
             val source = cleanMerchant(topupMatch.groupValues[2])
-            if (source.isNotBlank() && !NON_TX_PATTERN.containsMatchIn(source) && !GOPAY_COINS_PATTERN.containsMatchIn(source)) {
+            if (source.isNotBlank()) {
                 val merchant = "Top up via $source"
                 return HandlerParseResult.Parsed(
                     ParsedSignal(
@@ -232,7 +204,7 @@ object GoPayHandler : SpendHandler {
         if (incMatch != null) {
             val source = cleanMerchant(incMatch.groupValues[1])
             val matchAmount = IdrAndWib.parseIdrAmountString(incMatch.groupValues[2]) ?: amount
-            if (source.isNotBlank() && !NON_TX_PATTERN.containsMatchIn(source) && !GOPAY_COINS_PATTERN.containsMatchIn(source)) {
+            if (source.isNotBlank()) {
                 return HandlerParseResult.Parsed(
                     ParsedSignal(
                         handlerId = id,
@@ -254,14 +226,6 @@ object GoPayHandler : SpendHandler {
                     )
                 )
             }
-        }
-
-        if (GOPAY_COINS_PATTERN.containsMatchIn(combined)) {
-            return HandlerParseResult.Ignored("Notifikasi GoPay Coins (non-transaksi)")
-        }
-
-        if (NON_TX_PATTERN.containsMatchIn(combined)) {
-            return HandlerParseResult.Ignored("Notifikasi non-transaksi (keamanan/promo/info)")
         }
 
         return HandlerParseResult.Unparsed("Format notifikasi GoPay belum cocok dengan arketipe yang dikenali")

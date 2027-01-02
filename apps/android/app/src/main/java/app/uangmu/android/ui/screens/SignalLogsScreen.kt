@@ -60,9 +60,11 @@ import app.uangmu.android.domain.LogExporter
 import app.uangmu.android.domain.ReceivableMatch
 import app.uangmu.android.domain.ReceivableMatcher
 import app.uangmu.android.domain.ReceivableRecord
+import app.uangmu.android.domain.SignalReparser
 import app.uangmu.android.ui.theme.UangmuColors
 
 private enum class LogsTab { SIGNALS, DIAGNOSTICS }
+private enum class SignalsFilter { PRIMARY, OTHER }
 
 private fun outcomeColor(outcome: String): Color = when (outcome) {
     "expense" -> UangmuColors.Ink
@@ -104,10 +106,30 @@ fun SignalLogsScreen(
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(LogsTab.SIGNALS) }
+    var signalsFilter by remember { mutableStateOf(SignalsFilter.PRIMARY) }
     var pendingDelete by remember { mutableStateOf<HandlerSignalLog?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingLink by remember { mutableStateOf<Pair<HandlerSignalLog, List<ReceivableMatch>>?>(null) }
+
+    val hasExactAmountById = remember(logs) {
+        logs.associate { it.id to SignalReparser.hasExactIdrAmount(it) }
+    }
+    val unparsedWithAmount = remember(logs, hasExactAmountById) {
+        logs.filter { it.outcome == "unparsed" && hasExactAmountById[it.id] == true }
+    }
+    val primaryLogs = remember(logs, hasExactAmountById) {
+        logs.filter {
+            it.outcome != "ignored" &&
+                (it.outcome != "unparsed" || hasExactAmountById[it.id] == true)
+        }
+    }
+    val otherLogs = remember(logs, hasExactAmountById) {
+        logs.filter {
+            it.outcome == "ignored" ||
+                (it.outcome == "unparsed" && hasExactAmountById[it.id] != true)
+        }
+    }
 
     val canClearCurrent = when (activeTab) {
         LogsTab.SIGNALS -> logs.isNotEmpty()
@@ -227,8 +249,36 @@ fun SignalLogsScreen(
             }
 
             if (activeTab == LogsTab.SIGNALS) {
-                val unparsedCount = logs.count { it.outcome == "unparsed" }
-                if (unparsedCount > 0) {
+                val visibleLogs = if (signalsFilter == SignalsFilter.PRIMARY) primaryLogs else otherLogs
+
+                item(key = "signals_filter_bar") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilterChip(
+                            selected = signalsFilter == SignalsFilter.PRIMARY,
+                            onClick = { signalsFilter = SignalsFilter.PRIMARY },
+                            label = { Text("Utama (${primaryLogs.size})", fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UangmuColors.Surface,
+                                selectedLabelColor = UangmuColors.Ink
+                            )
+                        )
+                        FilterChip(
+                            selected = signalsFilter == SignalsFilter.OTHER,
+                            onClick = { signalsFilter = SignalsFilter.OTHER },
+                            label = { Text("Lainnya (${otherLogs.size})", fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UangmuColors.Surface,
+                                selectedLabelColor = UangmuColors.Ink
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (signalsFilter == SignalsFilter.PRIMARY && unparsedWithAmount.isNotEmpty()) {
                     item(key = "reparse_banner") {
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth(),
@@ -242,7 +292,7 @@ fun SignalLogsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "$unparsedCount sinyal belum terbaca",
+                                    text = "${unparsedWithAmount.size} sinyal belum terbaca",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = UangmuColors.Ink
@@ -258,10 +308,24 @@ fun SignalLogsScreen(
                         Spacer(Modifier.height(12.dp))
                     }
                 }
-                if (logs.isEmpty()) {
+                if (signalsFilter == SignalsFilter.OTHER && otherLogs.isNotEmpty()) {
+                    item(key = "other_hint") {
+                        Text(
+                            text = "Notifikasi tanpa nominal rupiah disimpan di sini & tetap masuk ekspor debug. Otomatis dibersihkan setelah 7 hari (maks. 50).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UangmuColors.InkSubtle,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+                }
+                if (visibleLogs.isEmpty()) {
                     item(key = "empty_signals") {
                         Text(
-                            text = "Belum ada sinyal yang masuk.",
+                            text = if (signalsFilter == SignalsFilter.PRIMARY) {
+                                "Belum ada sinyal transaksi yang masuk."
+                            } else {
+                                "Tidak ada notifikasi tanpa nominal rupiah."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = UangmuColors.InkMuted,
                             textAlign = TextAlign.Center,
@@ -271,7 +335,8 @@ fun SignalLogsScreen(
                         )
                     }
                 } else {
-                    items(logs, key = { it.id }) { item ->
+                    items(visibleLogs, key = { it.id }) { item ->
+                        val isNonNominalUnparsed = item.outcome == "unparsed" && hasExactAmountById[item.id] != true
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -286,11 +351,15 @@ fun SignalLogsScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = item.outcome.uppercase(),
+                                            text = if (isNonNominalUnparsed) {
+                                                "UNPARSED · TANPA NOMINAL"
+                                            } else {
+                                                item.outcome.uppercase()
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.ExtraBold,
                                             letterSpacing = 0.4.sp,
-                                            color = outcomeColor(item.outcome)
+                                            color = if (isNonNominalUnparsed) UangmuColors.InkSubtle else outcomeColor(item.outcome)
                                         )
                                         Text(
                                             text = "${if (item.channel == EvidenceChannel.ANDROID_NOTIFICATION) "notif" else item.channel.value} · ${
